@@ -1,0 +1,8 @@
+# SHARED: for-in loop (proposal section 2).
+# Was host-only until bruh0 learned for-loops. The loop variable is
+# redefined in the enclosing scope each iteration, so it is visible
+# after the loop - matching the current host; body-scoping is a
+# deferred joint host+bruh0 change (docs/language-proposal.md).
+for x in [1, 2] {
+    print(str(x))
+}

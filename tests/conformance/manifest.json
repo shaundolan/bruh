@@ -6,8 +6,6 @@
   },
   "normalization": "Error comparisons strip a leading 'Error: ' and any 'line <n>: ' prefix from both engines. bruh0 error line numbers refer to bruh0.bru's own source lines and are meaningless per fixture, so they are always stripped. Host messages keep their wording; bruh0 wording differences are recorded as divergent fixtures.",
   "host_only_features": [
-    "for-in loops (fixtures/divergent/host_only_for_loop.bru)",
-    "break / continue (fixtures/divergent/host_only_break.bru)",
     "map literals and map indexing (fixtures/divergent/host_only_map.bru)",
     "try/fallback (fixtures/divergent/host_only_try.bru)",
     "sort(), range(), map(), filter(), reduce(), keys() builtins (fixtures/divergent/host_only_sort_range.bru covers sort/range)",
@@ -172,22 +170,22 @@
       "note": "Wording-only divergence: both engines enforce arity; message forms differ."
     },
     {
-      "name": "host_only_for_loop",
-      "file": "fixtures/divergent/host_only_for_loop.bru",
-      "area": "host-only tracking",
-      "agreement": "divergent",
+      "name": "for_loop",
+      "file": "fixtures/for_loop.bru",
+      "area": "for-in",
+      "agreement": "same",
       "host": { "status": "done", "output": "1\n2" },
-      "bruh0": { "status": "error", "output_contains": "expected ']'" },
-      "note": "Host-only feature: for-in loops. bruh0's parser does not know the for statement."
+      "bruh0": { "status": "done", "output": "1\n2" },
+      "note": "Was divergent until bruh0 learned for-loops (docs/language-proposal.md section 2). The loop variable leaks after the loop, matching the current host; body-scoping is a deferred joint change."
     },
     {
-      "name": "host_only_break",
-      "file": "fixtures/divergent/host_only_break.bru",
-      "area": "host-only tracking",
-      "agreement": "divergent",
+      "name": "break_stmt",
+      "file": "fixtures/break_stmt.bru",
+      "area": "break/continue",
+      "agreement": "same",
       "host": { "status": "done", "output": "3" },
-      "bruh0": { "status": "error", "output_contains": "undefined variable: break" },
-      "note": "Host-only feature: break/continue. bruh0 parses 'break' as a variable reference, which is undefined."
+      "bruh0": { "status": "done", "output": "3" },
+      "note": "Was divergent until bruh0 learned break/continue (docs/language-proposal.md section 2). Both are contextual keywords in statement position; a break escaping a function body errors on bruh0 (documented v0 limit)."
     },
     {
       "name": "host_only_map",

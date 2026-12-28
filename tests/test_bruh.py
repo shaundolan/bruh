@@ -1502,6 +1502,72 @@ class TestSelfHosted(unittest.TestCase):
         # the text interface is preserved
         self.assertEqual(selfhost_run.run_bruh0("print(3 * 4)"), "12")
 
+    def _status(self, src):
+        # Same local-import pattern as the tests above: run.py's
+        # helpers are only importable with selfhost/ on sys.path.
+        import os
+        import sys
+        sys.path.insert(0, os.path.dirname(self.path))
+        import run as selfhost_run
+        return selfhost_run.run_bruh0_status(src)
+
+    def test_for_loop_basic(self):
+        status, out = self._status(
+            "for x in [1, 2] {\n    print(str(x))\n}")
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "1\n2")
+
+    def test_for_break_and_continue(self):
+        src = ("for x in [1, 2, 3] {\n"
+               "    if x == 2 {\n        continue\n    }\n"
+               "    if x == 3 {\n        break\n    }\n"
+               "    print(str(x))\n}\n"
+               "print(str(x))")
+        status, out = self._status(src)
+        self.assertEqual(status, "done")
+        # x leaks after the loop (current host behavior; body-scoping
+        # is a deferred joint host+bruh0 change), so the last print
+        # sees the final iteration's value.
+        self.assertEqual(out, "1\n3")
+
+    def test_for_nested_break_only_inner(self):
+        src = ("for a in [1, 2] {\n"
+               "    for b in [10, 20] {\n"
+               "        if b == 20 {\n            break\n        }\n"
+               "        print(str(a * 100 + b))\n    }\n}\n")
+        status, out = self._status(src)
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "110\n210")
+
+    def test_break_outside_loop_errors(self):
+        status, out = self._status("break")
+        self.assertEqual(status, "error")
+        self.assertIn("break outside of a loop", out)
+
+    def test_for_non_list_errors(self):
+        status, out = self._status("for x in 5 {\n    print(str(x))\n}")
+        self.assertEqual(status, "error")
+        status, out = self._status('for c in "ab" {\n    print(str(c))\n}')
+        self.assertEqual(status, "error")
+        self.assertIn("for-in expects a list", out)
+
+    def test_break_continue_contextual_identifiers(self):
+        # break/continue are only keywords in statement position;
+        # elsewhere they stay ordinary identifiers (proposal section 2).
+        status, out = self._status(
+            "let break = 5\nprint(str(break + 1))")
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "6")
+
+    def test_return_crosses_for(self):
+        status, out = self._status(
+            "fn f() {\n"
+            "    for x in [1, 2] {\n        return x\n    }\n"
+            "    return 0\n}\n"
+            "print(str(f()))")
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "1")
+
     def test_cli_success_printing_error_text(self):
         # queue-08 regression: run.py must exit 0 when the program
         # succeeds, even though its output starts with "Error: ".

@@ -1,0 +1,13 @@
+# SHARED: break (proposal section 2).
+# Was host-only until bruh0 learned break/continue. bruh0's signals
+# are return values, so a break that escapes a function body is an
+# error there, while the host propagates it via exceptions - untested
+# here; see selfhost/bruh0.bru header.
+let i = 0
+while i < 10 {
+    i = i + 1
+    if i == 3 {
+        break
+    }
+}
+print(str(i))

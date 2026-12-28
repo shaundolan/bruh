@@ -8,7 +8,8 @@
 #
 # Supported subset (bruh0):
 #   statements: let, assignment (var and index), fn, if/else/else-if,
-#               while, return, bare blocks, expression statements
+#               while, for (with break/continue), return, bare blocks,
+#               expression statements
 #   expressions: numbers, strings, true/false/null, identifiers, list
 #                literals, indexing, calls, unary - / not, * / %,
 #                + -, comparisons, and / or
@@ -18,7 +19,10 @@
 #   - function calls get a private frame (params and let-bindings are
 #     saved/restored around the body), so recursion works; but closures
 #     and true lexical nesting of blocks are not implemented yet
-#   - no for-loops, break/continue, maps, or try/fallback in the target
+#   - break/continue cannot cross a function-call boundary the way the
+#     host's exceptions do (bruh0 signals are return values), so a
+#     signal that escapes a function body is an error
+#   - no maps, or try/fallback in the target
 #   - functions must be defined before first call at top level
 
 # ---------------------------------------------------------------- state ---
@@ -234,6 +238,35 @@ fn parse_stmt() {
         tpos = tpos + 1
         let cond = parse_expr()
         return ["while", cond, parse_block()]
+    }
+    # "for" is contextual: only "for NAME in" starts a for-statement
+    # (docs/language-proposal.md section 2); a bare "for" stays an
+    # ordinary identifier.
+    if peek_id("for") {
+        let t1 = toks[tpos + 1]
+        if t1[0] == "id" {
+            let t2 = toks[tpos + 2]
+            if t2[0] == "id" and t2[1] == "in" {
+                tpos = tpos + 1
+                let name = eat_id()
+                tpos = tpos + 1
+                let iter = parse_expr()
+                return ["for", name, iter, parse_block()]
+            }
+        }
+    }
+    # break/continue are keywords in statement position, ordinary
+    # identifiers elsewhere (contextual, per the proposal).
+    if peek_id("break") or peek_id("continue") {
+        let t = toks[tpos + 1]
+        if t[0] == "nl" or t[0] == "eof" or (t[0] == "op" and t[1] == "}") {
+            let w = peek()[1]
+            tpos = tpos + 1
+            if w == "break" {
+                return ["break"]
+            }
+            return ["continue"]
+        }
     }
     if peek_id("return") {
         tpos = tpos + 1
@@ -635,6 +668,12 @@ fn call_fn(name, arg_nodes) {
         if r[0] == "ret" {
             return r[1]
         }
+        if r[0] == "break" or r[0] == "continue" {
+            # bruh0 signals are return values, so they cannot cross a
+            # call frame the way the host's exceptions do; a signal
+            # escaping a function body is an error (honest v0 limit).
+            error("break outside of a loop")
+        }
         return null
     }
     error("unknown function: " + name)
@@ -645,7 +684,7 @@ fn exec_stmts(stmts) {
     let i = 0
     while i < len(stmts) {
         let r = exec_stmt(stmts[i])
-        if r[0] == "ret" {
+        if r[0] == "ret" or r[0] == "break" or r[0] == "continue" {
             return r
         }
         i = i + 1
@@ -689,8 +728,44 @@ fn exec_stmt(s) {
             if r[0] == "ret" {
                 return r
             }
+            if r[0] == "break" {
+                return ["ok"]
+            }
         }
         return ["ok"]
+    }
+    if k == "for" {
+        # The iterable is evaluated exactly once, before the first
+        # iteration (docs/language-proposal.md section 2). bruh0 has no
+        # type introspection, so strings are rejected structurally (a
+        # string equals its own str()) and other non-iterables fail in
+        # len(). The loop variable is gdef'd each iteration, so it leaks
+        # after the loop - same as the current host; body-scoping is a
+        # deferred joint host+bruh0 change.
+        let iterable = ev(s[2])
+        if iterable == str(iterable) {
+            error("for-in expects a list, got " + str(iterable))
+        }
+        let n = len(iterable)
+        let i = 0
+        while i < n {
+            gdef(s[1], iterable[i])
+            let r = exec_stmts(s[3])
+            if r[0] == "ret" {
+                return r
+            }
+            if r[0] == "break" {
+                return ["ok"]
+            }
+            i = i + 1
+        }
+        return ["ok"]
+    }
+    if k == "break" {
+        return ["break"]
+    }
+    if k == "continue" {
+        return ["continue"]
     }
     if k == "return" {
         if s[1] == null {
@@ -719,7 +794,10 @@ fn bru_run(source) {
         vars = []
         fns = []
         let prog = parse_program()
-        exec_stmts(prog)
+        let r = exec_stmts(prog)
+        if r[0] == "break" or r[0] == "continue" {
+            error("break outside of a loop")
+        }
         return "done"
     } fallback {
         print("Error: " + err)

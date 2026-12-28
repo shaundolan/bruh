@@ -1,0 +1,10 @@
+[package]
+name = "bruh"
+version = "0.1.0"
+edition = "2021"
+description = "Native bootstrap runtime for bruh (queue 15). Runs basic .bru programs with no Python."
+
+[dependencies]
+
+[profile.release]
+opt-level = 2

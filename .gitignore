@@ -2,9 +2,9 @@
 # .gitignore for bruh — an agentic programming language
 #
 # Philosophy: bruh source (.bru files) and the Python implementation are
-# ALWAYS tracked. bruh has no build step and no compiled artifacts today,
-# but the patterns below are kept in case the self-hosted interpreter or
-# packaging ever produce outputs.
+# ALWAYS tracked. The Python implementation is the migration oracle;
+# native/ now has a Rust build step, so its build artifacts are ignored
+# below (Cargo.lock is committed for the binary crate).
 # ---------------------------------------------------------------------------
 
 # --- Python ---------------------------------------------------------------
@@ -69,6 +69,11 @@ apps/web/state/
 
 # NOTE: .bru source files are the language itself and must NEVER be ignored.
 # If you are tempted to ignore a .bru file, it probably belongs in scratch/.
+
+# --- Native runtime (queue 15+) --------------------------------------------
+# Rust build artifacts only; sources and Cargo.lock ARE tracked.
+native/target/
+native/bruh/target/
 
 # --- Editor / IDE ----------------------------------------------------------
 .vscode/

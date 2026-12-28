@@ -1,0 +1,11 @@
+# Stage-two representation cases (docs/native-spec.md section 5).
+# These are the shapes that broke the second-stage bootstrap: a list
+# of pairs standing in for a map, and the string rendering of each.
+let l = [["a", 1]]
+print(str(l[0]))
+print(str(l[0][0]))
+print(str(l[0][1]))
+let m = {"a": 1}
+print(str(m["a"]))
+print(str(m))
+print(str(l))

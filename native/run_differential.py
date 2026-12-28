@@ -1,0 +1,93 @@
+"""Differential harness: Python oracle vs native bruh.exe (queue 15).
+
+The Python implementation is the behavioral oracle for the migration
+(docs/native-spec.md, oracle rule). For every fixture this script runs
+the program twice - once through the Python Interpreter, once through
+the native bruh.exe - and requires byte-identical stdout.
+
+Python appears here only as test tooling, never in the production
+chain. Usage:
+
+    python native/run_differential.py [--exe PATH]
+"""
+
+import os
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+FIXTURES = [
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "arithmetic.bru"),
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "strings.bru"),
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "map_literal.bru"),
+    os.path.join(ROOT, "native", "fixtures", "stage2_representation.bru"),
+]
+
+
+def default_exe():
+    return os.path.join(ROOT, "native", "bruh", "target", "release", "bruh.exe")
+
+
+def host_run(path):
+    """Run a fixture through the Python oracle. Returns (status, text).
+
+    status is 'ok' when the program ran, or 'error' with the exception
+    text when the host raised. The oracle's own stdout echo is captured
+    so only this harness's report reaches the console.
+    """
+    import contextlib
+    import io as _io
+
+    from bruh.interpreter import Interpreter, BruhError
+
+    source = open(path, encoding="utf-8").read()
+    interp = Interpreter()
+    try:
+        with contextlib.redirect_stdout(_io.StringIO()):
+            interp.run_source(source)
+    except BruhError as exc:  # oracle-side failure
+        return "error", "Error: %s" % exc
+    return "ok", "\n".join(interp.output)
+
+
+def native_run(exe, path):
+    """Run a fixture through bruh.exe. Returns (status, text)."""
+    proc = subprocess.run(
+        [exe, path], capture_output=True, text=True, encoding="utf-8"
+    )
+    if proc.returncode == 0:
+        return "ok", proc.stdout.strip("\n")
+    return "error", (proc.stderr or proc.stdout).strip()
+
+
+def main():
+    exe = default_exe()
+    if "--exe" in sys.argv:
+        exe = sys.argv[sys.argv.index("--exe") + 1]
+    if not os.path.exists(exe):
+        print("FAIL: native engine not built at %s" % exe)
+        print("      build it with: cargo build --release (in native/bruh)")
+        return 1
+
+    failures = 0
+    for path in FIXTURES:
+        name = os.path.relpath(path, ROOT).replace(os.sep, "/")
+        host_status, host_text = host_run(path)
+        nat_status, nat_text = native_run(exe, path)
+        if host_status == "ok" and host_text == nat_text and nat_status == "ok":
+            print("PASS  %s" % name)
+        else:
+            failures += 1
+            print("FAIL  %s" % name)
+            print("  host status=%s output=%r" % (host_status, host_text))
+            print("  native status=%s output=%r" % (nat_status, nat_text))
+
+    total = len(FIXTURES)
+    print("%d/%d fixtures byte-identical" % (total - failures, total))
+    return 0 if failures == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

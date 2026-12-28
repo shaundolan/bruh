@@ -28,6 +28,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Queue 15 opened: native bootstrap runtime. `native/bruh` is a
+  zero-dependency Rust crate whose `bruh.exe` executes basic `.bru`
+  programs with no Python involved (AST-walking stage of the spec's
+  layered design; the bytecode VM with budgets and snapshots is the
+  next stage). Semantics are mirrored from the Python oracle: tagged
+  values, insertion-ordered maps, host truthiness, host string
+  rendering, short-circuit `and`/`or`. New `native/run_differential.py`
+  compares host and native byte-for-byte on 4 fixtures
+  (arithmetic, strings, map_literal, stage2_representation) - all 4
+  identical, including the `{a: 1}` and `[[a, 1]]` renderings that
+  broke the second-stage bootstrap. Explicit limits: no user `fn`,
+  control flow, or assignment-to-existing-name yet (each produces a
+  clear "not in the queue-15 bootstrap subset" error), and runtime
+  error line numbers report 0 until parse-time lines are threaded
+  through evaluation.
 - Queue 14 spec: `docs/native-spec.md` pins the native design
   in numbered clauses - tagged values with no shape-based
   dispatch (VR), truthiness, error taxonomy, status

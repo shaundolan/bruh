@@ -273,6 +273,65 @@ class TestEdgeCases(unittest.TestCase):
         """)
         self.assertEqual(interp.output[-1], "3")
 
+    def test_index_assignment(self):
+        interp = Interpreter()
+        interp.run_source("""
+            let xs = [1, 2, 3]
+            xs[1] = 9
+            xs[-1] = 7
+            print(str(xs))
+        """)
+        self.assertEqual(interp.output[-1], "[1, 9, 7]")
+
+    def test_index_assignment_map(self):
+        interp = Interpreter()
+        interp.run_source("""
+            let m = {"a": 1}
+            m["a"] = 2
+            m["b"] = 3
+            print(str(m))
+        """)
+        self.assertEqual(interp.output[-1], "{a: 2, b: 3}")
+
+    def test_index_assignment_nested(self):
+        interp = Interpreter()
+        interp.run_source("""
+            let xs = [[1, 2], [3, 4]]
+            xs[0][1] = 9
+            print(str(xs))
+        """)
+        self.assertEqual(interp.output[-1], "[[1, 9], [3, 4]]")
+
+    def test_index_assignment_errors(self):
+        # Out-of-range index: same wording as index reads; nothing written.
+        interp = Interpreter()
+        with self.assertRaises(BruhError) as ctx:
+            interp.run_source("let xs = [1, 2, 3]\nxs[5] = 9")
+        self.assertIn("index 5 out of range (length 3)", str(ctx.exception))
+        # Strings are readable by index but not assignable.
+        interp = Interpreter()
+        with self.assertRaises(BruhError) as ctx:
+            interp.run_source('let s = "abc"\ns[0] = "z"')
+        self.assertIn("cannot assign index into abc", str(ctx.exception))
+        # The target name must already be bound.
+        interp = Interpreter()
+        with self.assertRaises(BruhError) as ctx:
+            interp.run_source("nope[0] = 1")
+        self.assertIn("undefined variable", str(ctx.exception))
+        # Map keys must be strings.
+        interp = Interpreter()
+        with self.assertRaises(BruhError) as ctx:
+            interp.run_source('let m = {"a": 1}\nm[1] = 2')
+        self.assertIn("map keys must be strings", str(ctx.exception))
+
+    def test_index_assignment_inspection(self):
+        # The inspection layer parses indexed assignment targets without
+        # executing anything (language proposal: implement across lexer,
+        # parser, runtime, inspection and tests).
+        report = inspect_source("let xs = [1, 2]\nfn f() { xs[0] = 5 }\nf()\n")
+        self.assertEqual([fn["name"] for fn in report["functions"]], ["f"])
+        self.assertEqual(report["unresolved_references"], [])
+
     def test_nested_functions(self):
         interp = Interpreter()
         interp.run_source("""

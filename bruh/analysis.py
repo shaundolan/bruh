@@ -209,6 +209,12 @@ class _Analyzer:
                 _, name, expr, ln = stmt
                 self._walk_expr(expr, scope, top_level)
                 scope.define(name)
+            elif kind == "assign_index":
+                _, name, index_exprs, expr, ln = stmt
+                for idx_expr in index_exprs:
+                    self._walk_expr(idx_expr, scope, top_level)
+                self._walk_expr(expr, scope, top_level)
+                scope.define(name)
             elif kind == "fn":
                 _, name, params, body, ln = stmt
                 inner = _Scope(scope)

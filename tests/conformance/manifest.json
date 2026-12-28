@@ -16,9 +16,7 @@
     "use / module loading",
     "empty list and empty map are falsy (host truthy()); bruh0 is_truthy falsifies only null, 0 and '' (fixtures/divergent/truthiness_empty_list.bru)"
   ],
-  "bruh0_only_features": [
-    "index assignment statements xs[i] = v: the host parser only accepts NAME '=' expr, so index assignment is a host parse error, while bruh0's parser accepts index targets (fixtures/divergent/list_index_assign.bru)"
-  ],
+  "bruh0_only_features": [],
   "fixtures": [
     {
       "name": "recursion",
@@ -86,7 +84,7 @@
       "agreement": "same",
       "host": { "status": "done", "output": "len 3\nfirst 1\nneg 3\ncat [1, 2, 3, 4]" },
       "bruh0": { "status": "done", "output": "len 3\nfirst 1\nneg 3\ncat [1, 2, 3, 4]" },
-      "note": "Negative indexing works on both (bruh0 lists are host lists). Index assignment diverges (see divergent/list_index_assign.bru)."
+      "note": "Negative indexing works on both (bruh0 lists are host lists). Index assignment agrees on both (see list_index_assign)."
     },
     {
       "name": "error_division_by_zero",
@@ -131,12 +129,12 @@
     },
     {
       "name": "list_index_assign",
-      "file": "fixtures/divergent/list_index_assign.bru",
+      "file": "fixtures/list_index_assign.bru",
       "area": "lists",
-      "agreement": "divergent",
-      "host": { "status": "error", "error_contains": "unexpected '=' in expression" },
+      "agreement": "same",
+      "host": { "status": "done", "output": "[1, 9, 3]" },
       "bruh0": { "status": "done", "output": "[1, 9, 3]" },
-      "note": "bruh0-only feature: index assignment. The host parser accepts only NAME '=' expr statements; bruh0's parser accepts index targets. Minimal example: xs[1] = 9."
+      "note": "Index assignment on both engines. Was a bruh0-only divergence until the host parser accepted NAME '[' expr ']' '=' expr (docs/language-proposal.md section 1)."
     },
     {
       "name": "error_undefined_var",

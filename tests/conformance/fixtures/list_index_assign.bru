@@ -1,0 +1,7 @@
+# SHARED: index assignment xs[i] = v.
+# The host parser accepted only NAME '=' expr until the language-proposal
+# landing "host index assignment" (docs/language-proposal.md section 1);
+# bruh0's parser accepts index targets. Both engines now agree.
+let xs = [1, 2, 3]
+xs[1] = 9
+print(str(xs))

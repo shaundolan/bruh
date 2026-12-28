@@ -57,12 +57,23 @@ class Parser:
 
     def parse_statement(self):
         kind, value, line = self.peek()
-        if kind == "NAME" and self.tokens[self.pos + 1][0] == "OP" and self.tokens[self.pos + 1][1] == "=":
-            # assignment statement: NAME '=' expr  (not '==', which the lexer emits separately)
+        nxt = self.tokens[self.pos + 1]
+        if kind == "NAME" and nxt[0] == "OP" and nxt[1] in ("=", "["):
+            # assignment statement: NAME ('[' expr ']')* '=' expr
+            # (not '==', which the lexer emits separately). Plain NAME
+            # targets keep the ("assign", name, expr, line) shape; indexed
+            # targets produce ("assign_index", name, index_exprs, expr, line).
             self.next()
-            self.next()
+            indexes = []
+            while self.at("OP", "["):
+                self.next()
+                indexes.append(self.parse_expression())
+                self.expect("OP", "]")
+            self.expect("OP", "=")
             expr = self.parse_expression()
-            return ("assign", value, expr, line)
+            if not indexes:
+                return ("assign", value, expr, line)
+            return ("assign_index", value, indexes, expr, line)
         if kind == "KW":
             handler = {
                 "let": self.parse_let,

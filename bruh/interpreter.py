@@ -298,6 +298,54 @@ class Interpreter:
         self._current_env().set(name, value, line)
         return None
 
+    def exec_assign_index(self, stmt):
+        _, name, index_exprs, expr, line = stmt
+        # Evaluation order: index expressions, then value, then exactly one
+        # write. Any failure before the write leaves the container untouched.
+        indexes = [self.eval_expr(e) for e in index_exprs]
+        value = self.eval_expr(expr)
+        obj = self._current_env().get(name, line)
+        for idx in indexes[:-1]:
+            obj = self._read_index(obj, idx, line)
+        self._write_index(obj, indexes[-1], value, line)
+        return None
+
+    @staticmethod
+    def _read_index(obj, idx, line):
+        if isinstance(obj, dict):
+            if not isinstance(idx, str):
+                raise BruhError(f"map keys must be strings, got {stringify(idx)}", line)
+            if idx in obj:
+                return obj[idx]
+            raise BruhError(f"no key {idx!r} in map", line)
+        if isinstance(obj, (list, str)):
+            if not isinstance(idx, int) or isinstance(idx, bool):
+                raise BruhError(f"index must be an integer, got {stringify(idx)}", line)
+            if idx < 0:
+                idx += len(obj)
+            if 0 <= idx < len(obj):
+                return obj[idx]
+            raise BruhError(f"index {idx} out of range (length {len(obj)})", line)
+        raise BruhError(f"cannot index into {stringify(obj)}", line)
+
+    @staticmethod
+    def _write_index(obj, idx, value, line):
+        if isinstance(obj, dict):
+            if not isinstance(idx, str):
+                raise BruhError(f"map keys must be strings, got {stringify(idx)}", line)
+            obj[idx] = value
+            return
+        if isinstance(obj, list):
+            if not isinstance(idx, int) or isinstance(idx, bool):
+                raise BruhError(f"index must be an integer, got {stringify(idx)}", line)
+            if idx < 0:
+                idx += len(obj)
+            if 0 <= idx < len(obj):
+                obj[idx] = value
+                return
+            raise BruhError(f"index {idx} out of range (length {len(obj)})", line)
+        raise BruhError(f"cannot assign index into {stringify(obj)}", line)
+
     def exec_fn(self, stmt):
         _, name, params, body, line = stmt
         fn = BruhFunction(name, params, body, self._current_env(), line)
@@ -552,21 +600,7 @@ class Interpreter:
         _, obj_expr, idx_expr, line = node
         obj = self.eval_expr(obj_expr)
         idx = self.eval_expr(idx_expr)
-        if isinstance(obj, dict):
-            if not isinstance(idx, str):
-                raise BruhError(f"map keys must be strings, got {stringify(idx)}", line)
-            if idx in obj:
-                return obj[idx]
-            raise BruhError(f"no key {idx!r} in map", line)
-        if isinstance(obj, (list, str)):
-            if not isinstance(idx, int) or isinstance(idx, bool):
-                raise BruhError(f"index must be an integer, got {stringify(idx)}", line)
-            if idx < 0:
-                idx += len(obj)
-            if 0 <= idx < len(obj):
-                return obj[idx]
-            raise BruhError(f"index {idx} out of range (length {len(obj)})", line)
-        raise BruhError(f"cannot index into {stringify(obj)}", line)
+        return self._read_index(obj, idx, line)
 
     def eval_call(self, node):
         _, name, arg_exprs, line = node

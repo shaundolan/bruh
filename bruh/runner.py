@@ -25,6 +25,10 @@ cannot interrupt an arbitrary blocking host callback (a capability that
 blocks forever is not stopped by the budget).
 """
 
+import copy
+
+from .intent_report import (IntentPolicyError, apply_intent_policy,
+                            build_intent_report)
 from .interpreter import (BreakSignal, BruhError, BruhFunction,
                           ContinueSignal, Interpreter, stringify)
 from .parser import ParseError, parse
@@ -97,8 +101,8 @@ class StructuredRun(Interpreter):
     and range allocation, and records ordered events."""
 
     def __init__(self, capability_registry=None, budget_units=10000,
-                 output_limit=100):
-        super().__init__(capability_registry)
+                 output_limit=100, audit_trail=None):
+        super().__init__(capability_registry, audit_trail=audit_trail)
         self.budget_limit = int(budget_units)
         self.budget_used = 0
         self.output_limit = int(output_limit)
@@ -220,6 +224,10 @@ _NEXT_ACTIONS = {
     "output_limit": "print less, or raise the host output_limit",
     "range_too_large": "shrink the range or raise the host budget",
     "unserializable_result": "return a JSON-serializable value from the goal",
+    "intent_rejected": "read the intents report in the result, then adjust "
+                       "the program or the host policy",
+    "intent_policy_error": "fix the host intent policy; a policy that raises "
+                           "never counts as acceptance",
     "recursion_exhausted": "reduce the recursion depth or raise the host "
                            "limit",
 }
@@ -243,7 +251,7 @@ def _diagnostic(code, message, phase, goal, attempt, file, line=0):
 
 def run_goal_structured(source, goal_name, budget_units=10000, output_limit=100,
                         capability_registry=None, base_dir=None, file=None,
-                        attempt=1):
+                        attempt=1, intent_policy=None, audit_trail=None):
     """Parse ``source``, load it, then run one goal under host-owned limits.
 
     Returns a JSON-serializable result dict:
@@ -251,10 +259,25 @@ def run_goal_structured(source, goal_name, budget_units=10000, output_limit=100,
     ``ok``, ``goal``, ``file``, ``attempt``, typed ``value`` (None is null,
     never the string "null"), ``value_type``, ``diagnostic`` (or None),
     ``events`` (independent snapshot with per-run sequence numbers),
-    ``budget`` ({limit, used, remaining}), ``output`` and ``audit``.
+    ``budget`` ({limit, used, remaining}), ``output``, ``audit``,
+    ``intents`` (host-built report pairing declared intents with observed
+    audit-log actions) and ``intent_verdict`` (the host policy's decision,
+    or "not_checked").
 
     Exactly one terminal event (``goal_finish``) is recorded for every
     started goal; every started capability call gets one finish event.
+
+    An opt-in ``intent_policy(report)`` callable owns the intent check:
+    returning None accepts; anything else rejects, and a rejected verdict
+    sets ``ok`` to False with an ``intent_rejected`` diagnostic, so a
+    host that only inspects ``ok`` can never silently forgive. A policy
+    that raises fails the run as ``intent_policy_error`` - a broken host
+    check is never reported as acceptance.
+
+    ``audit_trail`` is the optional host monitor trail (``bruh.auditlog``);
+    every event is mirrored to it as it happens, so the trail is written by
+    the monitor even for runs that fail. ``result["audit"]`` is a deep copy,
+    so later interpreter activity cannot mutate what the caller received.
     """
     result = {
         "ok": False,
@@ -268,8 +291,11 @@ def run_goal_structured(source, goal_name, budget_units=10000, output_limit=100,
         "budget": {},
         "output": [],
         "audit": [],
+        "intents": {},
+        "intent_verdict": {"status": "not_checked"},
     }
-    interp = StructuredRun(capability_registry, budget_units, output_limit)
+    interp = StructuredRun(capability_registry, budget_units, output_limit,
+                           audit_trail=audit_trail)
     if base_dir is not None:
         interp.base_dir = base_dir
 
@@ -277,8 +303,29 @@ def run_goal_structured(source, goal_name, budget_units=10000, output_limit=100,
         result["events"] = interp.events_snapshot()
         result["budget"] = interp.budget_snapshot()
         result["output"] = list(interp.output)
-        result["audit"] = [dict(entry) for entry in interp.audit_log]
+        result["audit"] = copy.deepcopy(interp.audit_log)
         result["diagnostic"] = diagnostic
+        report = build_intent_report(interp)
+        result["intents"] = report
+        try:
+            verdict = apply_intent_policy(report, intent_policy)
+        except IntentPolicyError as exc:
+            verdict = {"status": "error", "reason": exc.message}
+        result["intent_verdict"] = verdict
+        if verdict["status"] == "rejected":
+            result["ok"] = False
+            result["value"] = None
+            result["value_type"] = "null"
+            result["diagnostic"] = _diagnostic(
+                "intent_rejected", verdict["reason"], "intent",
+                goal_name, attempt, file)
+        elif verdict["status"] == "error":
+            result["ok"] = False
+            result["value"] = None
+            result["value_type"] = "null"
+            result["diagnostic"] = _diagnostic(
+                "intent_policy_error", verdict["reason"], "intent",
+                goal_name, attempt, file)
         return result
 
     # -- parse -------------------------------------------------------------

@@ -4,6 +4,148 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## Queue 09 begins: tamper-evident audit trail (2026-12-28)
+
+- **Completed (06b, same session):** structured checker verdicts.
+  `experiments.py` read the checker's return through bare `bool()`, so
+  a nonempty dict `{"verdict": False, ...}` counted as a pass — a
+  checker explicitly saying no was silently upgraded to verified. Fix:
+  `_checker_verdict` honors a mapping with an explicit `verdict` key;
+  bare truthy/falsy checkers keep exact prior behavior (commit 30d65c4,
+  code+tests). Regressions: 3 `TestExperimentRunner` tests
+  (structured rejection, structured acceptance, bare rejection).
+  Checks: test_bruh 277 OK, test_web 21 OK, conformance 24/24. Docs
+  commit follows.
+
+- **Completed (item 5, same session):** hostile-input hardening.
+  Probe first, tests second: 5000-deep nested parens/brackets,
+  unterminated strings, trailing garbage, NUL bytes, 1 MB literals,
+  20k-statement floods and output-lying programs were run through
+  `run_goal_structured` — every attack surface already ended in a
+  located diagnostic or a bounded result (parse-phase
+  `recursion_exhausted` with no goal-started event, `parse_error`,
+  `budget_exhausted` flood cap, unchanged verdict despite printed
+  "RESULT: VERIFIED" claims). So item 5 shipped pinning regressions,
+  not new code: 7 `TestHostileInputs` tests (commit 2373bcc);
+  checkpoint/manifest tampering was already covered by
+  `TestCheckpoints`/`TestResumeExperiment`. Suite Ran 274 OK, web
+  21 OK, conformance 24/24. Honest boundary: trust-model
+  malicious-author row stays 🟡 — hardened and pinned, not proven at
+  scale. **Queue 09 complete**: every §5 row now has shipped
+  protection + regression or a documented reason it stays open.
+
+- **Completed (item 4, same session):** OS-level isolation. Decision:
+  ship real subprocess isolation rather than a docs-only analysis.
+  `bruh/sandbox.py` `run_isolated()` runs one goal in a fresh OS process
+  (`bruh/worker.py`) — wall-clock timeout that kills a hung run
+  (regression-tested at 0.5 s), fresh memory per run (regression-proved:
+  a remembered value is invisible to the next process), crash
+  containment via `IsolationError` with never a silent in-process
+  fallback, and no capability smuggling — the worker accepts only a
+  declared policy (`default`/`none`), never a host callable registry,
+  because callables cannot cross the boundary (commit 8bb13ad). Also
+  folded in the deferred runner follow-ups: `run_goal_structured`
+  accepts the monitor `audit_trail` and mirrors events live;
+  `result['audit']` is a deep copy. 5 regression tests
+  (`TestIsolatedExecution`); suite Ran 267 OK, web 21 OK, conformance
+  24/24. Honest boundary kept 🟡 in trust-model §5: a process boundary
+  is not a sandbox (same user, shared filesystem/network), and
+  `experiments.py` stays in-process because the host checker cannot
+  cross the boundary. Process/memory isolation row flipped ❌ → 🟡
+  with the residual gap documented.
+
+- **Completed (item 3, same session):** intent verification. Probe
+  confirmed the gap: a program declaring an intent and then printing
+  "intent verified: everything matches" reached nothing — the runner
+  result carried no intents and no verdict field. Shipped:
+  `bruh/intent_report.py` pairs declared intents/agents/grants with
+  audit-log observations only (never program output), with
+  `unused_grants` and `ungranted_calls` as visible evidence;
+  `run_goal_structured` takes an opt-in `intent_policy`, whose
+  rejection sets `ok=False` with an `intent_rejected` diagnostic (no
+  silent forgiveness for hosts that only inspect `ok`) and whose crash
+  fails as `intent_policy_error` (commit 204bb3f). 7 regression tests
+  (`TestIntentVerification`); suite Ran 262 OK, web 21 OK, conformance
+  24/24. Honest boundary: intents are free text; claim-to-behavior
+  matching needs host-supplied rules, so trust-model §5 stays 🟡.
+
+- **Completed (item 2 follow-up, same session):** information-flow
+  control. Probe results: (A) a plain interpreter with both `recall` and
+  `remember` routed recalled data into a new remembered write with no
+  host check and no flow trace in the audit log - gap confirmed;
+  (B) the trial profile blocked the same source with its safety gate;
+  (C) a recall-only registry denied `remember` and audited
+  `capability_denied`; (D) `default_registry` had no host-checked write
+  path at all. Shipped: `default_registry` now takes an opt-in
+  `flow_policy(key, value)` the host checks on every `remember` write
+  (refusal is a clean bruh error; nothing is written) - commit 053550a,
+  5 regression tests (`TestInformationFlow`). Rejected: identity-based
+  provenance tagging (heuristic, would overstate) and interpreter-level
+  taint tracking (too large for this queue). Trust-model §5 IFC row is
+  🟡: the policy sees key and value, not provenance, and a registry
+  without a policy stays unconstrained until language-level taint
+  tracking ships. Roadmap item 2 checked with evidence.
+
+- **Completed:** queue 09 item 1. `bruh/auditlog.py` ships a hash-chained
+  JSONL audit trail written only by the host monitor; `Interpreter` takes
+  an `audit_trail` and mirrors every audited event (goal_run,
+  capability granted/denied/called) into it. `audit()` now hands out deep
+  copies. Closes the trust model §5 "Protected audit trail" row
+  (❌ → ✅). Commits: the deep-copy fix (eaf086c) and the trail (00986f9).
+- **Probe-derived finding:** a bruh program could rewrite the monitor's
+  in-process log — `let t = audit(); t[0]["event"] = "capability_granted"`
+  worked because map-key assignment is legal and `audit()` returned the
+  shared entry dicts. Probed, confirmed, fixed, regression-tested.
+- **Honest boundary:** the hash chain detects any edit that does not
+  recompute every downstream hash; an attacker with trail-file access and
+  the algorithm could forge a consistent chain. The trail pairs with the
+  receipt store / checkpoint as external commitment.
+- **Also this session:** the study's raw results initially contained an
+  absolute temp path with the machine username; `measure.py` now redacts
+  it (HOME → `<HOME>`), local history was rebuilt clean, and both leak
+  greps passed before the push (origin/main 266b194).
+- **Checks:** tests.test_bruh Ran 250 OK (242 baseline + 2 deep-copy
+  regressions + 6 trail tests); tests.test_web Ran 21 OK; conformance
+  24/24 (18 same, 6 divergent).
+- **Assumption challenged:** that `audit()` was a harmless read-only
+  builtin. It handed out the monitor's own records.
+- **Unresolved:** queue 09 items 2–5 (information-flow control, intent
+  verification, OS-level isolation options, hostile-input tests); the
+  remaining ❌/🟡 trust-model rows stay open.
+- **Smallest next experiment:** probe what `recall` → `remember` allows
+  today — can a candidate route recalled fixture data into a remembered
+  write without a host-checked path?
+
+## Three-approach measurement study (2026-12-28)
+
+- **Completed:** ran the roadmap's "how to decide whether bruh is earning
+  its place" experiment: three approaches to the same invoice task - A
+  (stdlib Python coordinator), B (v0.3 host + the flagship driver, run from
+  temp copies), C (bruh0 candidate program + Python shim) - four scenarios
+  each (handoff, conflict, stale, replay), all passing. Everything lives in
+  docs/experiments/three-approach/ with the harness (measure.py), writeup
+  (README.md) and raw results (results/raw.json).
+- **Honest finding:** the 30% handoff-context target was tested and FAILED.
+  Checkpoints after stage-a: A 1355, B 1631, C 1355 bytes; min(B, C) = 1355
+  is not <= 0.70 x 1355 = 948.5. C's checkpoint is byte-identical to plain
+  stdlib Python. Strongest counterexample: A reached the same correctness
+  with 458 task-local lines and no language platform while C needed 498
+  task-local + 3435 platform lines, and C had to rewrite the host-only
+  range() with while loops. Per the roadmap clause, the simpler baseline
+  wins; what it taught us is disclosed, no saving is claimed.
+- **Checks:** measure.py battery 12/12 scenario runs rc 0 with equal
+  correctness; examples/reconcile committed state hashed before/after by the
+  harness and unchanged; test suite untouched (242 tests OK at 128ad72).
+- **Assumption challenged:** that a language-only candidate program would
+  shrink the handoff bundle. It did not - the checkpoint schema dominates
+  the byte count, not the language the candidates are written in.
+- **Unresolved:** cost axis unmeasured for A/C (budget_used null);
+  calculator task unmeasured; fresh-process LLM trials outside deterministic
+  scope.
+- **Smallest next experiment:** queue 09 (hostile-author hardening), starting
+  by reading docs/trust-model.md; the calculator task battery can reuse
+  measure.py once a fixture and candidate pair exist.
+
 ## bruh0 maps (2026-12-28)
 
 - **Completed:** bruh0 learned map literals (language proposal section 4,

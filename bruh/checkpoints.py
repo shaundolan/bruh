@@ -148,7 +148,9 @@ def make_checkpoint(run_id, source, fixture, manifest, report,
 
     extra = {}
     if "mode" in report:
-        extra = {"mode": report["mode"], "selected": report["selected"]}
+        extra = {"mode": report["mode"], "selected": report["selected"],
+                 "complete": report["complete"],
+                 "modules_revision": report["modules_revision"]}
         if report["complete"] and not report["verified"]:
             pending = "ask_human"
             problem = report["problem"] or "comparison finished without a selection"
@@ -325,6 +327,8 @@ def resume_experiment(checkpoint, source, fixture, checker,
     if not reasons and mode != "first_verified":
         if checkpoint["schema"] != _COMPARISON_VERSION:
             reasons.append("comparison schema mismatch")
+        if checkpoint.get("modules_revision") != revision(modules or {}):
+            reasons.append("module revision mismatch")
         if fixture is None and checkpoint["fixture_revision"] != revision(None):
             reasons.append("fixture revision mismatch")
     if not reasons and (mode != "first_verified" or expected_revision is not None):
@@ -411,9 +415,12 @@ def resume_experiment(checkpoint, source, fixture, checker,
             if verdict != old["verdict"] or compare_attempts(old, current):
                 return {"ok": False, "reasons": ["checker or score changed"],
                         "restart": _RESTART_PATH, "report": None}
-        report.update(mode=mode, selected=None, complete=False, effect_proposal=None)
+        report.update(mode=mode, selected=None, complete=False, effect_proposal=None,
+                      modules_revision=checkpoint["modules_revision"])
         _evaluate(report, candidates, limit, effect, source, fixture, checker,
                   max_budget, modules, None, None, mode, scorer)
+        # Both prior values and new trials go through the checker unless blocked.
+        report["rechecked"] = any(rec["verdict"] is not None for rec in attempts)
         name = report["selected"]
         if name in tried:
             original = attempts[tried.index(name)]
@@ -425,7 +432,6 @@ def resume_experiment(checkpoint, source, fixture, checker,
                         "restart": _RESTART_PATH, "report": None}
             report["verification"].append(rec)
             report["cost"]["budget_used_total"] += rec["evidence"]["cost"]["used"]
-            report["rechecked"] = True
         return {"ok": True, "reasons": [], "restart": None, "report": report}
 
     if pending == "commit":
@@ -441,7 +447,7 @@ def resume_experiment(checkpoint, source, fixture, checker,
                     "restart": _RESTART_PATH, "report": None}
         name = verified_names[-1]
         rec = _run_candidate(source, by_name[name], fixture, checker,
-                             max_budget, None, registry)
+                             max_budget, modules, registry)
         # A recheck is verification work, not a new strategy attempt: it
         # gets its own record so attempt counts stay honest and the
         # report can be checkpointed again.
@@ -473,7 +479,7 @@ def resume_experiment(checkpoint, source, fixture, checker,
             continue
         spent += 1
         rec = _run_candidate(source, cand, fixture, checker,
-                             max_budget, None, registry)
+                             max_budget, modules, registry)
         report["attempts"].append(rec)
         cost = rec["evidence"]["cost"]
         if cost:

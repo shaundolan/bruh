@@ -28,7 +28,7 @@ These run in process, outside the interpreter budget. The
 [trust model](../trust-model.md) still applies.
 
 * The checker receives copies of the original fixture and result. It must
-  return a Boolean in comparison modes. A checker error stops the experiment.
+  return a Boolean or a dict with a Boolean `verdict` in comparison modes. A checker error stops the experiment.
 * Only `best_verified` accepts and requires `scorer(fixture, value)`. It
   receives separate copies after verification. Return a Python int or finite
   float. Missing values, Booleans, other types and non-finite values produce
@@ -66,6 +66,10 @@ result = resume_experiment(cp, SOURCE, 6, valid, expected_revision=saved, **opti
 assert result["ok"] and result["report"]["selected"] == "equal pair"
 ```
 
+Schema 2 records `complete` and a revision of the host module sources.
+Resume rejects missing or changed modules. The report sets `rechecked`
+when the checker ran, including on recorded values and new trials.
+
 Supply the same mode, callbacks, modules and unit budget. Increment
 `policy_version` for changes to scoring, modules or permissions and
 `checker_version` for checker changes. Resume screens inputs again and
@@ -77,19 +81,19 @@ comparisons without selection require human review.
 
 ## Small benchmark
 
-CPython 3.10.12 on Linux x86-64, upstream `128ad72` and this change.
+CPython 3.10.12 on Linux x86-64, upstream `cc4654d` and this change.
 Each cell in the samples column measures 1,000 calls in milliseconds,
 including inspection and trial setup. Printing and checkpointing are excluded.
 
 | Runner | Samples | Median µs/call |
 | --- | --- | ---: |
-| Upstream | 318.9, 306.2, 301.9, 298.2, 298.3, 298.7, 298.7 | 298.7 |
-| Default | 305.6, 295.7, 294.8, 298.1, 296.7, 296.1, 297.7 | 296.7 |
-| Collect | 496.2, 479.8, 478.6, 480.0, 479.0, 479.8, 473.9 | 479.8 |
-| Rank | 504.2, 490.5, 487.1, 486.1, 485.4, 486.1, 486.9 | 486.9 |
+| Upstream | 309.2, 300.1, 298.8, 299.9, 299.8, 299.3, 299.1 | 299.8 |
+| Default | 319.2, 306.1, 301.5, 302.3, 302.2, 304.5, 304.2 | 304.2 |
+| Collect | 509.0, 491.6, 491.6, 492.5, 491.4, 492.9, 490.9 | 491.6 |
+| Rank | 511.5, 485.8, 494.0, 493.8, 488.9, 491.3, 490.9 | 491.3 |
 
-The default difference falls within run-to-run variation. Collecting and
-ranking cost about 61% and 63% more than upstream on this tiny fixture.
+The default median rose about 1.5%. Collecting and ranking each cost
+about 64% more than upstream on this tiny fixture.
 Both run a second interpreter. Keep early stopping when any pass suffices.
 
 Reproduce from the checkout on a POSIX host, using the same example for
@@ -97,7 +101,7 @@ both versions. The temporary directory holds the upstream package.
 
 ```sh
 base=$(mktemp -d)
-git archive 128ad72 bruh | tar -x -C "$base"
+git archive cc4654d bruh | tar -x -C "$base"
 root=$PWD
 (
   cd "$base" && mkdir bench && cd bench

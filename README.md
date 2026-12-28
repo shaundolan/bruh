@@ -10,7 +10,7 @@ and a JSON protocol for machine orchestration.
 
 Everything here actually runs: lexer, recursive-descent parser, tree-walking
 interpreter, capability registry, REPL, agent protocol server, a self-hosted
-interpreter written in bruh, and a 256-test suite. No placeholders.
+interpreter written in bruh, and a 293-test suite. No placeholders.
 
 ```
 bruh> let x = 6
@@ -411,7 +411,7 @@ bruh/
 tests/
   golden/
     protocol_pairs.json  golden request/response pairs for the agent protocol
-  test_bruh.py      256 tests: lexer, parser, semantics, agentic features, protocol,
+  test_bruh.py      293 tests: lexer, parser, semantics, agentic features, protocol,
                     checkpoints, receipt store, calculator apps, repair driver,
                     thick client, web bridge, self-hosting
   test_web.py       21 tests: web session manager, HTTP bridge, steering worker

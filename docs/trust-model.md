@@ -51,7 +51,7 @@ they are not runnable syntax and must not be advertised as such.**
 | `describe()` | Observed metadata | shipped — live snapshot of interpreter state |
 | `inspect_source()` / `inspect` | Static analysis | shipped — source-only inventory, runs nothing |
 | capability registry gate | Authorized | shipped — the host decides; the program asks |
-| `audit()` | Recorded | shipped — append-only trail, but originates in-process (see §4 V) |
+| `audit()` | Recorded | shipped — the in-process log is the subject's own; the monitor mirrors every event into a tamper-evident trail (`bruh/auditlog.py`, see §4 V) |
 | `verify()` | Independently checked | **PROPOSED** — not runnable; would let the host, not the agent, recheck results |
 | `receipt()` | Confirmed | **PROPOSED** — not runnable; would tie success to host-owned durable evidence (`bruh.store.ReceiptStore` is the closest shipped analogue, and it is a host API, not language syntax) |
 
@@ -131,13 +131,20 @@ being logged.
    by the host and always sees the original input. A candidate is never
    its own judge; a failing checker is an error, never a pass; and a
    nonempty checker result with a negative verdict must never count as
-   success through truthiness.
+   success through truthiness (now enforced: `_checker_verdict`
+   honors an explicit `{"verdict": False}` as a rejection,
+   regression-pinned).
 5. **The audit originates outside the program.** The in-process
    `audit()` is a useful record, but by itself it is a claim by the
    logged subject. Durable evidence must be written by the monitor —
    today that is the checkpoint (host-written JSON, revisions as
-   sha256 hashes) and the receipt store (host-owned sqlite3, write and
-   receipt in one transaction).
+   sha256 hashes), the receipt store (host-owned sqlite3, write and
+   receipt in one transaction), and the hash-chained audit trail
+   (`bruh/auditlog.py`): the monitor mirrors every event to a JSONL
+   trail whose records carry `prev_hash` and a sha256 of their
+   contents, so `verify_trail` reports any edit, deletion or forged
+   append. A chain cannot stop an attacker who recomputes every
+   downstream hash, so it pairs with the commitments above.
 6. **Verification is specific.** A verdict must state what was checked
    and what remains unknown — not a bare boolean. This is the lesson of
    the §1 finding: "expected 2000" is only meaningful alongside "two
@@ -161,15 +168,15 @@ code as of this document:
 | Protection | Status | Evidence / gap |
 | --- | --- | --- |
 | Capability registry (host decides) | ✅ | `bruh/capabilities.py` two-sided gate; shipped |
-| Host-supplied checker on original input | ✅ | `bruh/experiments.py`; failing checker is never a pass |
-| Isolated execution environment | 🟡 | Fresh interpreter per candidate, `use` disabled, print captured — but same OS process, no OS-level isolation |
+| Host-supplied checker on original input | ✅ | `bruh/experiments.py`; failing checker is never a pass — including a structured `{"verdict": False}`, honored rather than lost to truthiness (regression-pinned) |
+| Isolated execution environment | 🟡 | Fresh interpreter per candidate, `use` disabled, print captured; `bruh/sandbox.py` additionally offers a fresh OS process per run with a wall-clock kill, fresh memory and no capability smuggling (5 regression tests) — but the process still runs as the same user, so no OS-level isolation |
 | Source inspection before execution | 🟡 | `bruh/analysis.py` is sound on the tuple AST, but static analysis of a Turing-complete language cannot bound runtime behavior |
 | Budgets and attempt limits | 🟡 | Manifest governs; budget/manifest contradictions rejected; but statement-counting cannot interrupt a blocking host callback |
-| Protected audit trail | ❌ | `audit()` is in-process and writable by the subject; no tamper-evident store yet |
-| Information-flow control | ❌ | Nothing constrains data moving between capabilities or fixtures |
-| Intent verification | ❌ | Intent is recorded, never checked against behavior |
-| Process/memory isolation | ❌ | One Python process runs everything; a hostile program shares the host's address space |
-| Malicious-author protection | 🟡 | Early: screening, validation of checkpoints-as-claims, manifest-governed limits — all host-side, none yet hostile-input-tested at scale |
+| Protected audit trail | ✅ | `audit()` hands out deep copies; the monitor mirrors events to `bruh/auditlog.py`, a hash-chained trail `verify_trail` re-checks end to end (regression-tested; pairs with the receipt store as external commitment) |
+| Information-flow control | 🟡 | The trial profile denies persistent-memory capabilities by default and `default_registry` accepts an opt-in `flow_policy` the host checks on every `remember` write (regression-tested); a plain interpreter without a policy still shares one memory until language-level taint tracking ships |
+| Intent verification | 🟡 | The runner now builds a host-side intent report from the audit log only — declared intents, agents and grants beside observed goals and capability calls — and an opt-in `intent_policy` whose rejection fails the run visibly (7 regression tests); intents remain free text, so matching a claim to behavior still needs host-supplied rules |
+| Process/memory isolation | 🟡 | `run_isolated` gives each run its own OS process: memory cannot leak between runs and a hung run is killed against a wall clock (regression-tested). The in-process runner still shares the host's address space, and a process boundary is not a sandbox — real OS isolation (separate user, container) stays open |
+| Malicious-author protection | 🟡 | Screening, validation of checkpoints-as-claims and manifest-governed limits are all host-side; hostile-input hardening is now regression-pinned end-to-end (deep nesting, garbage bytes, floods, lying output — 7 `TestHostileInputs` tests) — but the surface is not proven at scale, so this stays yellow |
 
 > **The current interpreter should not yet be considered a security
 > sandbox for hostile programs.**

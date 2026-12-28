@@ -7,11 +7,107 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Structured checker verdicts in experiments (queue 06b): a checker
+  returning `{"verdict": False, ...}` was previously counted as a pass,
+  because a nonempty dict is truthy in Python. Checker results now go
+  through `_checker_verdict`: a mapping with an explicit `verdict` key
+  is honored as structured, while bare truthy/falsy checkers behave
+  exactly as before. Regression tests: 3 `TestExperimentRunner` tests
+  (structured rejection, structured acceptance, backward-compatible
+  bare rejection).
+
 ### Added
 
 - Optional `evaluate_all` and `best_verified` modes for host experiments,
   with per-trial evidence, host scoring and schema 2 comparison checkpoints.
   The default still stops at the first verified answer and uses schema 1.
+
+- Hostile-input hardening regressions (queue 09, item 5): probes ran
+  5000-deep nested parens/brackets, unterminated strings, trailing
+  garbage, NUL bytes, 1 MB literals, 20k-statement floods and
+  output-lying programs through `run_goal_structured` before any test
+  was written. Every attack surface already ended in a located
+  diagnostic or a bounded result, so this ships pinning regressions,
+  not new code: parse-phase `recursion_exhausted`, `parse_error` for
+  garbage bytes, a `budget_exhausted` flood cap, unchanged verdicts
+  despite printed "RESULT: VERIFIED" claims, and a host that is still
+  healthy after hostile runs. Regression tests: 7 `TestHostileInputs`.
+
+- Subprocess-isolated goal runs (queue 09, item 4): `bruh/sandbox.py`
+  `run_isolated()` executes one goal in a fresh OS process
+  (`bruh/worker.py`) with a wall-clock timeout that kills the run, fresh
+  memory per run (regression-proved: a value remembered in one isolated
+  run is invisible to the next), crash containment (`IsolationError`,
+  never a silent in-process fallback), and no capability smuggling -
+  the worker accepts only a declared policy (`default`/`none`), never a
+  host callable registry. Honest boundary, documented in trust-model
+  §5: a process boundary is not a sandbox (same user, shared
+  filesystem); `experiments.py` keeps evaluating candidates in-process
+  because the host checker and live registry cannot cross the
+  boundary. Also folded in deferred runner follow-ups:
+  `run_goal_structured` accepts the monitor `audit_trail` and mirrors
+  events live, and `result['audit']` is now a deep copy. Regression
+  tests: 5 `TestIsolatedExecution` tests.
+
+- Intent report (queue 09, item 3): `bruh/intent_report.py` builds a
+  host-side report pairing a program's declared intents, agents and
+  granted capabilities with the actions the monitor observed in the audit
+  log (goals run, capability calls, denials) - never with program output,
+  so a program printing "intent verified" changes nothing. The report
+  lists `unused_grants` and `ungranted_calls`, the latter's emptiness
+  being regression-tested evidence the capability gate held.
+  `run_goal_structured` gained an opt-in `intent_policy(report)` hook:
+  returning None accepts, anything else rejects, and a rejection sets
+  `ok=False` with an `intent_rejected` diagnostic so a host that only
+  inspects `ok` can never silently forgive; a policy that raises fails
+  the run as `intent_policy_error` instead of acceptance. Honest
+  boundary: intents are free text, so claim-to-behavior matching still
+  needs host-supplied rules (trust-model §5 stays yellow). Regression
+  tests: 7 `TestIntentVerification` tests.
+
+- Opt-in flow policy for persistent memory (queue 09, item 2):
+  `default_registry(store=..., flow_policy=callable)` gained a host-side
+  checkpoint the interpreter consults on every `remember` write; if the
+  policy returns false the write is refused with a clean bruh error and
+  nothing enters persistent memory. A probe first proved the gap: a plain
+  interpreter holding both `recall` and `remember` could route recalled
+  data into a new remembered write with no host check. The trial profile
+  already denies persistent-memory capabilities by default; the flow
+  policy is the opt-in checked path when a host grants `remember` at all.
+  Honest boundary: the policy sees key and value, not provenance - it is
+  not taint tracking, and a registry built without a policy remains
+  unconstrained (documented in trust-model §5). Regression tests: 5
+  `TestInformationFlow` tests.
+
+- Tamper-evident audit trail (queue 09, item 1): `bruh/auditlog.py` — a
+  hash-chained, append-only JSONL trail that only the host monitor writes.
+  Every record carries `prev_hash` and a sha256 over its canonical JSON;
+  `verify_trail()` reports the first broken record (invalid JSON, missing
+  field, seq gap or reorder, broken chain link, hash mismatch).
+  `Interpreter` gained an `audit_trail` parameter and mirrors every
+  audited event to it; `audit()` now hands out deep copies, because a
+  probe showed a bruh program could otherwise rewrite the monitor's
+  in-process log through map-key assignment. Closes the trust model's
+  "Protected audit trail" gap; the module documents the honesty boundary
+  (a chain cannot stop an attacker who recomputes every downstream hash)
+  and pairs with the receipt store as external commitment. Regression
+  tests: 6 trail tests plus 2 deep-copy tests.
+
+- Three-approach measurement study (docs/experiments/three-approach/): the
+  roadmap's "does the language reduce work" question, run against the same
+  invoice task with three coordinators - stdlib Python (A), the v0.3 host
+  with the flagship driver (B), and a bruh0 candidate program with a Python
+  shim (C) - each passing four scenarios (handoff, conflict, stale, replay)
+  under a held-constant manifest, checker rules and interruption point. The
+  30% handoff-context target was tested and failed (checkpoints: A 1355,
+  B 1631, C 1355 bytes); approach C's checkpoint is byte-identical to
+  stdlib Python's, and the study records the strongest counterexample and
+  the unmeasured axes (cost axis for A/C, calculator task, LLM trials).
+  Results, exact commands, environment and guard hashes are in
+  results/raw.json; approach B runs only from temp copies, so the committed
+  example state is provably untouched.
 
 - Web steering view (queue item 07): `apps/web/index.html` carries a separate
   **flagship experiment: reconcile** card, and `apps/web/steering_worker.py`

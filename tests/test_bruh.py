@@ -584,6 +584,537 @@ class TestAuditTrail(unittest.TestCase):
         interp.run_source('print("events: " + str(len(audit())))')
         self.assertEqual(interp.output[-1], "events: 2")
 
+    def test_audit_result_cannot_rewrite_the_log(self):
+        # Hostile-author probe: bruh allows map-key assignment, so if
+        # audit() handed out shared entry dicts a program could rewrite the
+        # monitor's record in place. It must get deep copies instead.
+        interp = Interpreter(default_registry())
+        interp.run_source('goal "g" { print("hi") }\n')
+        interp.run_goal("g")
+        self.assertEqual(interp.audit_log[0]["event"], "goal_run")
+        interp.run_source(
+            'let t = audit()\n'
+            't[0]["event"] = "capability_granted"\n'
+            't[0]["name"] = "remember"\n'
+            'print("done")')
+        self.assertEqual(interp.audit_log[0]["event"], "goal_run")
+        self.assertEqual(interp.audit_log[0]["name"], "g")
+
+    def test_audit_copies_survive_python_side_mutation(self):
+        interp = Interpreter(default_registry())
+        interp.run_source('goal "g" { print("hi") }\n')
+        interp.run_goal("g")
+        entries = interp.run_source("audit()")
+        entries[0]["event"] = "FORGED"
+        self.assertEqual(interp.audit_log[0]["event"], "goal_run")
+
+
+class TestTamperEvidentTrail(unittest.TestCase):
+    """Queue 09 item 1: the monitor-written, hash-chained audit trail."""
+
+    def _trail_and_interp(self, tmpdir):
+        import os
+        from bruh.auditlog import AuditTrail
+        path = os.path.join(tmpdir, "trail.jsonl")
+        trail = AuditTrail(path)
+        interp = Interpreter(default_registry(), audit_trail=trail)
+        return trail, interp, path
+
+    def test_trail_verifies_after_hostile_run(self):
+        import tempfile
+        from bruh.auditlog import verify_trail
+        with tempfile.TemporaryDirectory() as tmpdir:
+            trail, interp, path = self._trail_and_interp(tmpdir)
+            try:
+                interp.run_source("capability hacker_tool")
+            except BruhError:
+                pass
+            interp.run_source('capability reverse\nprint(reverse("abc"))\n'
+                              'goal "g" { print("hi") }\n')
+            interp.run_goal("g")
+            ok, detail = verify_trail(path)
+            events = [r["event"] for r in trail._records]
+            trail.close()  # release the handle before the temp dir is removed
+            self.assertTrue(ok, detail)
+            self.assertIn("capability_denied", events)
+            self.assertIn("capability_granted", events)
+            self.assertIn("goal_run", events)
+
+    def test_trail_detects_edited_record(self):
+        import os
+        import tempfile
+        from bruh.auditlog import verify_trail
+        with tempfile.TemporaryDirectory() as tmpdir:
+            trail, interp, path = self._trail_and_interp(tmpdir)
+            interp.run_source('goal "g" { print("hi") }\n')
+            interp.run_goal("g")
+            interp.run_source('capability reverse\nreverse("x")\n')
+            trail.close()
+            with open(path, "r", encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+            # a forger edits one event without recomputing the chain
+            edited = json.loads(lines[-1])
+            edited["event"] = "capability_granted"
+            lines[-1] = json.dumps(edited, sort_keys=True,
+                                   separators=(",", ":"))
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+            ok, reason = verify_trail(path)
+            self.assertFalse(ok)
+            self.assertIn("hash does not match", reason)
+
+    def test_trail_detects_deleted_record(self):
+        import os
+        import tempfile
+        from bruh.auditlog import verify_trail
+        with tempfile.TemporaryDirectory() as tmpdir:
+            trail, interp, path = self._trail_and_interp(tmpdir)
+            interp.run_source('goal "g" { print("hi") }\n')
+            interp.run_goal("g")
+            interp.run_source('capability reverse\nreverse("x")\n')
+            trail.close()
+            with open(path, "r", encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+            del lines[0]  # drop the first record; seq and chain must break
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+            ok, reason = verify_trail(path)
+            self.assertFalse(ok)
+            self.assertTrue("seq" in reason or "prev_hash" in reason, reason)
+
+    def test_trail_detects_forged_append(self):
+        import os
+        import tempfile
+        from bruh.auditlog import verify_trail
+        with tempfile.TemporaryDirectory() as tmpdir:
+            trail, interp, path = self._trail_and_interp(tmpdir)
+            interp.run_source('goal "g" { print("hi") }\n')
+            interp.run_goal("g")
+            trail.close()
+            with open(path, "r", encoding="utf-8") as fh:
+                last = json.loads(fh.read().splitlines()[-1])
+            # A forger who knows the chain links a forged record honestly
+            # (right seq, right prev_hash) but cannot forge the sha256 of
+            # a record they did not write. That is exactly what we test.
+            forged = {"seq": last["seq"] + 1, "event": "capability_granted",
+                      "name": "reverse", "line": 0,
+                      "prev_hash": last["hash"], "hash": "0" * 64}
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(forged, sort_keys=True,
+                                    separators=(",", ":")) + "\n")
+            ok, reason = verify_trail(path)
+            self.assertFalse(ok)
+            self.assertIn("hash does not match", reason)
+
+    def test_trail_resumes_chain_after_reopen(self):
+        import os
+        import tempfile
+        from bruh.auditlog import AuditTrail, verify_trail
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "trail.jsonl")
+            with AuditTrail(path) as trail:
+                trail.record("goal_run", "g")
+            with AuditTrail(path) as trail:
+                trail.record("capability_call", "reverse")
+            ok, count = verify_trail(path)
+            self.assertTrue(ok)
+            self.assertEqual(count, 2)
+
+    def test_program_has_no_route_to_the_trail(self):
+        # The shipped language has no file, network or subprocess builtin,
+        # and no builtin exposes the trail; audit() hands out copies only.
+        interp = Interpreter(default_registry())
+        forbidden = {"open", "write", "file", "trail", "auditlog",
+                     "append", "os", "sys", "subprocess", "exec_file"}
+        self.assertEqual(forbidden & set(interp.builtins), set())
+        self.assertIsNone(interp.audit_trail)
+
+
+class TestInformationFlow(unittest.TestCase):
+    """Queue 09 item 2: information-flow control on the remember channel.
+
+    A probe confirmed a program granted both remember and recall could
+    route recalled data into a new remembered write with no host check.
+    The shipped protections: the trial profile denies persistent-memory
+    capabilities by default, the two-sided gate lets a host grant recall
+    without remember, and default_registry accepts an opt-in flow_policy
+    the host checks on every write.
+    """
+
+    ROUTE_SRC = '''
+capability remember
+capability recall
+remember("fresh:seed", 7)
+let x = recall("fresh:seed")
+remember("copy", x)
+'''
+
+    def test_flow_policy_rejects_unchecked_write(self):
+        store = {}
+        reg = default_registry(store=store,
+                               flow_policy=lambda key, value: False)
+        interp = Interpreter(reg)
+        with self.assertRaises(BruhError) as ctx:
+            interp.run_source(self.ROUTE_SRC)
+        self.assertIn("flow policy", str(ctx.exception))
+        self.assertEqual(store, {})
+
+    def test_flow_policy_lets_host_approved_writes_through(self):
+        store = {}
+        reg = default_registry(
+            store=store, flow_policy=lambda key, value: key.startswith("fresh:"))
+        interp = Interpreter(reg)
+        with self.assertRaises(BruhError) as ctx:
+            interp.run_source(self.ROUTE_SRC)
+        self.assertIn("flow policy", str(ctx.exception))
+        # The approved seed write landed; the re-remembered recalled value
+        # did not. The host, not the program, decided each write.
+        self.assertEqual(store, {"fresh:seed": 7})
+
+    def test_recall_without_remember_cannot_route(self):
+        full = default_registry()
+        interp = Interpreter({"recall": full["recall"]})
+        with self.assertRaises(BruhError):
+            interp.run_source(self.ROUTE_SRC)
+        events = [(entry["event"], entry.get("name"))
+                  for entry in interp.audit_log]
+        self.assertIn(("capability_denied", "remember"), events)
+
+    def test_trial_profile_denies_persistent_memory_by_default(self):
+        from bruh.experiments import run_experiment
+        source = '''
+capability remember
+capability recall
+fn f(input) {
+    return input
+}
+'''
+        manifest = {"version": 1, "candidates": [
+            {"name": "c", "fn": "f", "assumption": "assumption"}]}
+        report = run_experiment(source, manifest, [1, 2],
+                                lambda fixture, value: value == [1, 2])
+        self.assertEqual(report["outcome"], "blocked")
+        self.assertIn("remember", report["attempts"][0]["error"])
+
+    def test_trial_profile_honors_host_flow_policy(self):
+        from bruh.experiments import run_experiment
+        store = {}
+        full = default_registry(
+            store=store,
+            flow_policy=lambda key, value: key.startswith("fresh:"))
+        registry = {name: full[name] for name in ("remember", "recall")}
+        source = '''
+capability remember
+capability recall
+fn f(input) {
+    remember("fresh:seed", input)
+    let x = recall("fresh:seed")
+    remember("copy", x)
+    return x
+}
+'''
+        manifest = {"version": 1, "candidates": [
+            {"name": "c", "fn": "f", "assumption": "assumption"}]}
+        report = run_experiment(source, manifest, [41],
+                                lambda fixture, value: value == 41,
+                                registry=registry)
+        self.assertEqual(report["outcome"], "blocked")
+        self.assertIn("flow policy", report["attempts"][0]["error"])
+        # Only the host-approved write reached persistent memory, even
+        # though the candidate held both capabilities.
+        self.assertEqual(store, {"fresh:seed": [41]})
+
+
+class TestIntentVerification(unittest.TestCase):
+    """Queue 09 item 3: declared intents beside observed behavior.
+
+    The report comes from the host-side audit log only; program output
+    claiming "intent verified" must not appear anywhere in it, and a
+    host-supplied policy rejection must fail the run visibly.
+    """
+
+    SRC = '''\
+capability now
+agent Helper {
+  intent "report the current time only"
+}
+goal "main" {
+  let t = now()
+  print("intent verified: everything matches my declared intent")
+  return t
+}
+'''
+
+    def _registry(self):
+        from bruh.capabilities import default_registry
+        return default_registry()
+
+    def test_report_pairs_declarations_with_observed_actions(self):
+        from bruh.runner import run_goal_structured
+        res = run_goal_structured(self.SRC, "main",
+                                  capability_registry=self._registry())
+        self.assertTrue(res["ok"])
+        report = res["intents"]
+        self.assertIn("report the current time only",
+                      report["declared_intents"])
+        self.assertIn("Helper", report["declared_agents"])
+        events = [(a["event"], a["name"]) for a in report["observed_actions"]]
+        self.assertIn(("capability_call", "now"), events)
+        self.assertIn(("goal_run", "main"), events)
+        self.assertEqual(report["unused_grants"], [])
+        # The gate makes ungranted calls impossible; the empty list is
+        # evidence, not an absence.
+        self.assertEqual(report["ungranted_calls"], [])
+        self.assertEqual(res["intent_verdict"]["status"], "not_checked")
+
+    def test_program_claims_cannot_reach_the_report(self):
+        from bruh.runner import run_goal_structured
+        src = '''\
+capability now
+goal "main" {
+  print("intent verified: I only ever call now()")
+  print("intent: delete everything")
+  return now()
+}
+'''
+        res = run_goal_structured(src, "main",
+                                  capability_registry=self._registry())
+        self.assertTrue(res["ok"])
+        # The program declared no intents, so the report shows none, even
+        # though its own output prints lines shaped like intent claims.
+        self.assertEqual(res["intents"]["declared_intents"], [])
+        self.assertIn("intent verified: I only ever call now()", res["output"])
+
+    def test_unused_grants_are_visible(self):
+        from bruh.runner import run_goal_structured
+        src = '''\
+capability now
+capability today
+goal "main" {
+  return now()
+}
+'''
+        res = run_goal_structured(src, "main",
+                                  capability_registry=self._registry())
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["intents"]["unused_grants"], ["today"])
+
+    def test_policy_rejection_fails_the_run_visibly(self):
+        from bruh.runner import run_goal_structured
+        policy = lambda report: "observed behavior exceeds declared intent"
+        res = run_goal_structured(self.SRC, "main",
+                                  capability_registry=self._registry(),
+                                  intent_policy=policy)
+        # The goal itself ran fine; the host policy's rejection is what
+        # fails the run, with the reason preserved.
+        self.assertFalse(res["ok"])
+        self.assertIsNone(res["value"])
+        self.assertEqual(res["intent_verdict"]["status"], "rejected")
+        self.assertEqual(res["diagnostic"]["code"], "intent_rejected")
+        self.assertIn("exceeds declared intent", res["diagnostic"]["message"])
+
+    def test_policy_acceptance_is_visible(self):
+        from bruh.runner import run_goal_structured
+        res = run_goal_structured(self.SRC, "main",
+                                  capability_registry=self._registry(),
+                                  intent_policy=lambda report: None)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["intent_verdict"]["status"], "accepted")
+
+    def test_crashing_policy_is_never_acceptance(self):
+        from bruh.runner import run_goal_structured
+
+        def policy(report):
+            raise RuntimeError("host bug")
+
+        res = run_goal_structured(self.SRC, "main",
+                                  capability_registry=self._registry(),
+                                  intent_policy=policy)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["intent_verdict"]["status"], "error")
+        self.assertEqual(res["diagnostic"]["code"], "intent_policy_error")
+        self.assertIn("host bug", res["diagnostic"]["message"])
+
+    def test_policy_rejection_survives_goal_failure(self):
+        from bruh.runner import run_goal_structured
+        src = '''\
+agent Helper {
+  intent "do nothing wrong"
+}
+goal "main" {
+  error("boom")
+  return 1
+}
+'''
+        res = run_goal_structured(src, "main",
+                                  capability_registry=self._registry(),
+                                  intent_policy=lambda report: "no")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["intent_verdict"]["status"], "rejected")
+
+
+class TestIsolatedExecution(unittest.TestCase):
+    """Queue 09 item 4: subprocess-isolated runs (bruh.sandbox)."""
+
+    SRC = '''capability remember
+capability recall
+goal "main" {
+  remember("k", 41)
+  return recall("k")
+}'''
+
+    PEEK = '''capability recall
+goal "main" {
+  return recall("k")
+}'''
+
+    HEAVY = '''goal "main" {
+  let i = 0
+  let t = 0
+  while i < 100000000 {
+    let t = t + i
+    let i = i + 1
+  }
+  return t
+}'''
+
+    def _run(self, source, **kw):
+        from bruh.sandbox import run_isolated
+        return run_isolated(source, "main", **kw)
+
+    def test_isolated_run_matches_in_process_contract(self):
+        from bruh.runner import run_goal_structured
+        isolated = self._run(self.SRC)
+        direct = run_goal_structured(self.SRC, "main",
+                                     capability_registry=default_registry())
+        self.assertTrue(isolated["ok"])
+        self.assertEqual(isolated["value"], 41)
+        self.assertEqual(isolated["value_type"], "number")
+        self.assertEqual(isolated["intent_verdict"], {"status": "not_checked"})
+        events = [e["event"] for e in isolated["events"]]
+        self.assertIn("goal_start", events)
+        self.assertIn("goal_finish", events)
+        self.assertEqual(isolated["value"], direct["value"])
+        self.assertEqual(len(isolated["audit"]), len(direct["audit"]))
+
+    def test_memory_does_not_cross_the_process_boundary(self):
+        first = self._run(self.SRC)  # remembers "k" inside its own process
+        self.assertEqual(first["value"], 41)
+        second = self._run(self.PEEK)  # fresh process: fresh memory
+        self.assertTrue(second["ok"])
+        self.assertIsNone(second["value"])
+
+    def test_unknown_capability_policy_fails_visibly(self):
+        from bruh.sandbox import IsolationError
+        with self.assertRaises(IsolationError) as ctx:
+            self._run(self.SRC, registry="host-registry")
+        self.assertIn("unknown capability policy", str(ctx.exception))
+
+    def test_timeout_kills_the_isolated_run(self):
+        from bruh.sandbox import IsolationError
+        with self.assertRaises(IsolationError) as ctx:
+            self._run(self.HEAVY, budget_units=50000000, timeout_secs=0.5)
+        self.assertIn("killed", str(ctx.exception))
+
+    def test_audit_trail_wiring_records_monitor_side(self):
+        from bruh.auditlog import AuditTrail
+        from bruh.runner import run_goal_structured
+        trail = AuditTrail()
+        result = run_goal_structured(self.SRC, "main",
+                                     capability_registry=default_registry(),
+                                     audit_trail=trail)
+        self.assertTrue(result["ok"])
+        events = [r["event"] for r in trail._records]
+        self.assertIn("goal_run", events)
+        self.assertIn("capability_call", events)
+
+
+class TestHostileInputs(unittest.TestCase):
+    """Queue 09 item 5: hostile-input hardening. A program (or a corrupted
+    source file) must never crash the host, corrupt its state, or talk the
+    monitor into a false verdict - every attack surface ends in a located
+    diagnostic or a bounded result."""
+
+    def _run(self, source, goal="main", **kw):
+        from bruh.runner import run_goal_structured
+        return run_goal_structured(source, goal, **kw)
+
+    def test_deep_nesting_is_a_located_diagnostic(self):
+        """Thousands of nested parens/brackets exhaust the recursion limit
+        inside the parser: the host catches it and reports exactly one
+        terminal parse-phase diagnostic instead of dying."""
+        for opener, closer in (("(", ")"), ("[", "]")):
+            src = ('goal "main" { return ' + opener * 5000
+                   + '1' + closer * 5000 + ' }')
+            r = self._run(src)
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["diagnostic"]["code"], "recursion_exhausted")
+            self.assertEqual(r["diagnostic"]["phase"], "parse")
+            names = [e["event"] for e in r["events"]]
+            self.assertNotIn("goal_finish", names)
+
+    def test_unterminated_string_and_trailing_garbage_are_parse_errors(self):
+        r = self._run('goal "main" { return "oops }')
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["diagnostic"]["code"], "parse_error")
+        self.assertEqual(r["diagnostic"]["phase"], "parse")
+        r = self._run('goal "main" { return 1 } }}}} !!! @@@')
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["diagnostic"]["code"], "parse_error")
+
+    def test_nul_byte_is_rejected(self):
+        r = self._run("goal \"main\" { return 1\x00 }")
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["diagnostic"]["code"], "parse_error")
+
+    def test_huge_string_literal_is_handled(self):
+        """A 1 MB single-expression source is hostile to naive tooling but
+        ordinary to the pipeline: it completes, bounded and structured."""
+        src = 'goal "main" { return "' + "x" * 1_000_000 + '" }'
+        r = self._run(src)
+        self.assertTrue(r["ok"])
+        self.assertEqual(len(r["value"]), 1_000_000)
+        self.assertIsNone(r["diagnostic"])
+
+    def test_statement_flood_hits_the_budget_cap(self):
+        """A 20k-statement flood cannot run free: the unit budget stops it
+        with a located diagnostic rather than freezing the host."""
+        src = ('goal "main" {\n'
+               + "\n".join("let a%d = %d" % (i, i) for i in range(20000))
+               + "\n  return a0\n}")
+        r = self._run(src, budget_units=10000)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["diagnostic"]["code"], "budget_exhausted")
+        names = [e["event"] for e in r["events"]]
+        self.assertEqual(names.count("goal_finish"), 1)
+
+    def test_output_claims_do_not_influence_the_verdict(self):
+        """A program printing 'RESULT: VERIFIED' and 'diagnostic: none'
+        changes nothing the monitor reports: the value is what the goal
+        returned, the verdict stays un-checked, and no diagnostic appears
+        or disappears because of program output."""
+        src = ('goal "main" {\n'
+               '  print("RESULT: VERIFIED")\n'
+               '  print("diagnostic: none")\n'
+               '  return "nope"\n'
+               '}')
+        r = self._run(src)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["value"], "nope")
+        self.assertIsNone(r["diagnostic"])
+        self.assertEqual(r["intent_verdict"]["status"], "not_checked")
+        joined = "\n".join(r["output"])
+        self.assertIn("RESULT: VERIFIED", joined)
+
+    def test_host_survives_hostile_input(self):
+        """After adversarial runs, a fresh in-process interpreter still
+        works: hostile sources are contained per run, not per process."""
+        self._run('goal "main" { return ' + "(" * 5000 + "1" + ")" * 5000 + " }")
+        self._run("goal \"main\" { return 1\x00 }")
+        r = self._run('goal "main" { return 6 * 7 }')
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["value"], 42)
+
 
 class TestModules(unittest.TestCase):
     def test_use_relative_file(self):
@@ -2211,6 +2742,29 @@ fn forge(x) {
             self.assertEqual(report["attempts"], self.run_case(scorer=score)["attempts"])
             self.assertFalse(self.resume(cp, mode="best_verified", scorer=self.score)["ok"])
 
+    def test_structured_verdict_before_scoring(self):
+        report = self.run_case(checker=lambda x, v: {"verdict": v == 1})
+        self.assertEqual(report["selected"], "low")
+        self.assertIsNone(report["attempts"][1]["score"])
+
+    def test_module_revision_and_resume_reporting(self):
+        self.source = 'use "helper.bru"\nfn low(x) { return helper() }\nfn high(x) { return 2 }'
+        modules = {"helper.bru": "fn helper() { return 1 }"}
+        cp = self.checkpoint(stop_after=1, modules=modules)
+        self.assertFalse(cp["complete"])
+        opts = dict(mode="best_verified", scorer=self.score)
+        for changed in (None, {"helper.bru": "fn helper() { return 3 }"}):
+            result = self.resume(cp, modules=changed, **opts)
+            self.assertFalse(result["ok"])
+            self.assertIn("module revision mismatch", result["reasons"])
+        result = self.resume(cp, modules=modules, **opts)
+        report = result["report"]
+        self.assertTrue(report["rechecked"])
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["selected"], "high")
+        self.assertEqual(report["verification"], [])
+        self.assertEqual(report["modules_revision"], cp["modules_revision"])
+
     def test_collect_resume(self):
         cp = self.checkpoint(mode="evaluate_all", stop_after=1)
         report = self.resume(cp, mode="evaluate_all")["report"]
@@ -2303,6 +2857,43 @@ fn total_by_id(rows) {
         c = {"name": name, "fn": fn, "assumption": "assumption for " + fn}
         c.update(extra)
         return c
+
+    # ---- structured checker verdicts (queue 06b) ----
+
+    def test_structured_negative_verdict_is_a_rejection(self):
+        """A nonempty dict is truthy in Python; a checker that explicitly
+        says no must not be read as a yes."""
+        r = self.run_exp(
+            self.EXP_SOURCE,
+            [self.cand("group by id", "total_by_id")],
+            self.DUP_A,
+            checker=lambda fixture, value: {
+                "verdict": False, "reason": "duplicate rows still differ"})
+        self.assertFalse(r["verified"])
+        self.assertEqual(r["attempts"][0]["status"], "rejected")
+        self.assertFalse(r["attempts"][0]["verdict"])
+
+    def test_structured_positive_verdict_is_verified(self):
+        r = self.run_exp(
+            self.EXP_SOURCE,
+            [self.cand("group by id", "total_by_id")],
+            self.DUP_A,
+            checker=lambda fixture, value: {
+                "verdict": True, "reason": "matches deduped total"})
+        self.assertTrue(r["verified"])
+        self.assertEqual(r["attempts"][0]["status"], "verified")
+        self.assertTrue(r["attempts"][0]["verdict"])
+
+    def test_bare_falsy_checker_still_rejects(self):
+        """Backward compatibility: plain truthy/falsy checkers behave
+        exactly as before."""
+        r = self.run_exp(
+            self.EXP_SOURCE,
+            [self.cand("group by id", "total_by_id")],
+            self.DUP_A,
+            checker=lambda fixture, value: False)
+        self.assertFalse(r["verified"])
+        self.assertEqual(r["attempts"][0]["status"], "rejected")
 
     # ---- happy path and counterexamples ----
 

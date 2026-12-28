@@ -1,0 +1,511 @@
+{
+  "environment": {
+    "git_commit": "3331e2a1bdb768b60c67f726c1f173fcc1a79c964f86059363b04593381dc48d",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10",
+    "utc_now": "2026-12-28T20:53:44.269040+00:00"
+  },
+  "failures": [],
+  "held_constant": {
+    "attempt_limit": 2,
+    "budget_limit": 10000,
+    "checker": "identical rules copied rule-for-rule into each approach (held constant, disclosed)",
+    "fixtures": [
+      "examples/reconcile/rows.json",
+      "examples/reconcile/rows_conflict.json"
+    ],
+    "interruption": "stop_after=1 on the first attempt",
+    "scenarios": [
+      "handoff",
+      "conflict",
+      "stale",
+      "replay"
+    ]
+  },
+  "metrics": {
+    "committed_state_guard": {
+      "after": {
+        "checkpoint.json": "9724ba392aa25775a9968b3023eaff8f607909d27a24cb966b2e9d1e1d80e3b2",
+        "receipts.db": "3de63997334e8f50d80de13676e6f2258086158da51c40790f3c8242af532ecd"
+      },
+      "before": {
+        "checkpoint.json": "9724ba392aa25775a9968b3023eaff8f607909d27a24cb966b2e9d1e1d80e3b2",
+        "receipts.db": "3de63997334e8f50d80de13676e6f2258086158da51c40790f3c8242af532ecd"
+      }
+    },
+    "correctness_equal": true,
+    "elapsed_median_s": {
+      "A": 0.0625,
+      "B": 0.094,
+      "C": 0.1245
+    },
+    "elapsed_total_s_per_scenario": {
+      "A": [
+        0.062,
+        0.031,
+        0.078,
+        0.063
+      ],
+      "B": [
+        0.109,
+        0.047,
+        0.094,
+        0.094
+      ],
+      "C": [
+        0.14,
+        0.032,
+        0.109,
+        0.141
+      ]
+    },
+    "handoff_checkpoint_bytes": {
+      "A": 1355,
+      "B": 1631,
+      "C": 1355
+    },
+    "loc": {
+      "A": {
+        "note": "stdlib only; no language platform required",
+        "platform": {},
+        "platform_total": 0,
+        "task_local": {
+          "docs/experiments/three-approach/approach_a/candidates.py": 28,
+          "docs/experiments/three-approach/approach_a/coordinator.py": 430
+        },
+        "task_local_total": 458
+      },
+      "B": {
+        "note": "v0.3 host modules; the task program is a .bru file",
+        "platform": {
+          "bruh/analysis.py": 400,
+          "bruh/checkpoints.py": 429,
+          "bruh/experiments.py": 309,
+          "bruh/interpreter.py": 685,
+          "bruh/lexer.py": 118,
+          "bruh/parser.py": 355,
+          "bruh/store.py": 106
+        },
+        "platform_total": 2402,
+        "task_local": {
+          "examples/reconcile/driver.py": 449,
+          "examples/reconcile/reconcile.bru": 31
+        },
+        "task_local_total": 480
+      },
+      "C": {
+        "note": "selfhost runner on top of the shared v0.3 host; host modules are double-counted with approach B and are disclosed, not summed",
+        "platform": {
+          "bruh/analysis.py": 400,
+          "bruh/checkpoints.py": 429,
+          "bruh/experiments.py": 309,
+          "bruh/interpreter.py": 685,
+          "bruh/lexer.py": 118,
+          "bruh/parser.py": 355,
+          "bruh/store.py": 106,
+          "selfhost/bruh0.bru": 958,
+          "selfhost/run.py": 75
+        },
+        "platform_total": 3435,
+        "task_local": {
+          "docs/experiments/three-approach/approach_c/candidates.bru": 41,
+          "docs/experiments/three-approach/approach_c/shim.py": 457
+        },
+        "task_local_total": 498
+      }
+    },
+    "strongest_counterexample": "Approach A reached the same correctness with 458 task-local lines and no language platform, while approach C needed 498 task-local lines plus 3435 platform lines (shared v0.3 host included) for an identical-size checkpoint; the better baseline handoff context was 1355 bytes vs 1355 for A, so the 30% target failed. The simpler baseline wins on handoff bytes; what the language bought is disclosed in README.md, not claimed as a saving.",
+    "target": {
+      "measured": false,
+      "rule": "min(B, C) handoff bytes <= 0.70 * A at equal correctness (roadmap: 'a target to test')"
+    },
+    "unmeasured": [
+      "cost axis for approaches A and C (budget_used is null; no monetary or token cost instrumentation exists for them)",
+      "calculator task (named in the roadmap but not run here)",
+      "fresh-process LLM agent trials (nondeterministic; this study is the deterministic scope only)"
+    ]
+  },
+  "runs": {
+    "A": {
+      "conflict": {
+        "checkpoint_bytes_after_stage_a": null,
+        "effect_fingerprint_after": null,
+        "effect_fingerprint_before": null,
+        "failures": [],
+        "runs": [
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "C:\\Workspace\\bruh\\docs\\experiments\\three-approach\\approach_a\\coordinator.py",
+              "conflict",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-8c4ttwzd"
+            ],
+            "command": "conflict",
+            "elapsed_s": 0.031,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "conflict: fixture rows_conflict.json\n  outcome: unresolved\n  question: which record governs? id 'A' appears with 1200 and 1250 cents; neither first-wins nor last-wins is authorized\n  attempts spent: 0\n  writes: none\n"
+          }
+        ],
+        "workdir": "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-8c4ttwzd"
+      },
+      "handoff": {
+        "checkpoint_bytes_after_stage_a": 1355,
+        "effect_fingerprint_after": "da089eb29742478f1f473d1f9c5d161f164a0fb4ce245bb036984fae811923a1",
+        "effect_fingerprint_before": null,
+        "failures": [],
+        "runs": [
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "C:\\Workspace\\bruh\\docs\\experiments\\three-approach\\approach_a\\coordinator.py",
+              "stage-a",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-bezndx47"
+            ],
+            "command": "stage-a",
+            "elapsed_s": 0.031,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "stage A: approach A (stdlib Python), stop after 1 attempt\n  outcome: rejected\n  - sum every row value=3200 verdict=rejected\n  counterexample saved: candidate 'sum every row' assumed 'invoice ids are unique, so every row is one invoice'; recomputed from the actual input: id 'A' appears 2 times with amounts [1200, 1200]; first-occurrence total is 2000, candidate reported 3200\n  attempts spent: 1\n  checkpoint bytes: 1355\n  pending action: continue\n  writes: none (a checkpoint is not the effect)\n"
+          },
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "C:\\Workspace\\bruh\\docs\\experiments\\three-approach\\approach_a\\coordinator.py",
+              "stage-b",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-bezndx47"
+            ],
+            "command": "stage-b",
+            "elapsed_s": 0.031,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "stage B: resumed from checkpoint 'reconcile-run-001' (no transcript needed)\n  skipped recorded attempts: ['sum every row']\n  outcome: verified\n  - group by id value=2000 verdict=verified\n  attempts spent: 1\n  verified total: 2000\n  rechecked by the current checker: True\n  writes: committed\n"
+          }
+        ],
+        "workdir": "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-bezndx47"
+      },
+      "replay": {
+        "checkpoint_bytes_after_stage_a": 1355,
+        "effect_fingerprint_after": null,
+        "effect_fingerprint_before": null,
+        "failures": [],
+        "runs": [
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "C:\\Workspace\\bruh\\docs\\experiments\\three-approach\\approach_a\\coordinator.py",
+              "stage-a",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-8qwy9r82"
+            ],
+            "command": "stage-a",
+            "elapsed_s": 0.032,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "stage A: approach A (stdlib Python), stop after 1 attempt\n  outcome: rejected\n  - sum every row value=3200 verdict=rejected\n  counterexample saved: candidate 'sum every row' assumed 'invoice ids are unique, so every row is one invoice'; recomputed from the actual input: id 'A' appears 2 times with amounts [1200, 1200]; first-occurrence total is 2000, candidate reported 3200\n  attempts spent: 1\n  checkpoint bytes: 1355\n  pending action: continue\n  writes: none (a checkpoint is not the effect)\n"
+          },
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "C:\\Workspace\\bruh\\docs\\experiments\\three-approach\\approach_a\\coordinator.py",
+              "replay",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-8qwy9r82"
+            ],
+            "command": "replay",
+            "elapsed_s": 0.031,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "replay: re-ran the recorded stage A attempt in a fresh process\n  - sum every row value=3200 verdict=rejected\n  differences: none\n  effect fingerprint changed: False\n"
+          }
+        ],
+        "workdir": "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-8qwy9r82"
+      },
+      "stale": {
+        "checkpoint_bytes_after_stage_a": 1355,
+        "effect_fingerprint_after": null,
+        "effect_fingerprint_before": null,
+        "failures": [],
+        "runs": [
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "C:\\Workspace\\bruh\\docs\\experiments\\three-approach\\approach_a\\coordinator.py",
+              "stage-a",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-mmw3jd4d"
+            ],
+            "command": "stage-a",
+            "elapsed_s": 0.047,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "stage A: approach A (stdlib Python), stop after 1 attempt\n  outcome: rejected\n  - sum every row value=3200 verdict=rejected\n  counterexample saved: candidate 'sum every row' assumed 'invoice ids are unique, so every row is one invoice'; recomputed from the actual input: id 'A' appears 2 times with amounts [1200, 1200]; first-occurrence total is 2000, candidate reported 3200\n  attempts spent: 1\n  checkpoint bytes: 1355\n  pending action: continue\n  writes: none (a checkpoint is not the effect)\n"
+          },
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "C:\\Workspace\\bruh\\docs\\experiments\\three-approach\\approach_a\\coordinator.py",
+              "stale",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-mmw3jd4d"
+            ],
+            "command": "stale",
+            "elapsed_s": 0.031,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "stale: resuming the checkpoint against a changed fixture (rows_conflict.json)\n  reason: fixture revision changed\n  restart path: run stage-a again against the current fixture\n  writes: none (a stale checkpoint never commits)\n"
+          }
+        ],
+        "workdir": "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-mmw3jd4d"
+      }
+    },
+    "B": {
+      "conflict": {
+        "checkpoint_bytes_after_stage_a": null,
+        "effect_fingerprint_after": null,
+        "effect_fingerprint_before": null,
+        "failures": [],
+        "runs": [
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-8a_o3bsc\\driver.py",
+              "conflict"
+            ],
+            "command": "conflict",
+            "elapsed_s": 0.047,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "conflict: fixture Temp\\bruh-three-approach-8a_o3bsc\\rows_conflict.json\n  outcome: unresolved\n  question: which record governs? id 'A' appears with 1200 and 1250 cents; neither first-wins nor last-wins is authorized\n  attempts spent: 0\n  writes: none\n"
+          }
+        ],
+        "workdir": "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-8a_o3bsc"
+      },
+      "handoff": {
+        "checkpoint_bytes_after_stage_a": 1631,
+        "effect_fingerprint_after": "3de63997334e8f50d80de13676e6f2258086158da51c40790f3c8242af532ecd",
+        "effect_fingerprint_before": null,
+        "failures": [],
+        "runs": [
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-irmlugwg\\driver.py",
+              "stage-a"
+            ],
+            "command": "stage-a",
+            "elapsed_s": 0.047,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "stage A: inspecting Temp\\bruh-three-approach-irmlugwg\\reconcile.bru (nothing executes)\n  declared function: sum_rows(params=1)\n  declared function: total_by_id(params=1)\n  top-level actions: 0\n  outcome: rejected\n  - sum every row [rejected] value=3200 verdict=False\n  counterexample saved: candidate 'sum every row' assumed 'invoice ids are unique, so every row is one invoice'; recomputed from the actual input: id 'A' appears 2 times with amounts [1200, 1200]; first-occurrence total is 2000, candidate reported 3200\n  checkpoint written: Temp\\bruh-three-approach-irmlugwg\\checkpoint.json\n  budget: 1 of 2 attempts used, 1 remaining\n  pending action: continue\n  no remembered value exists (no verified result, no write)\n"
+          },
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-irmlugwg\\driver.py",
+              "stage-b"
+            ],
+            "command": "stage-b",
+            "elapsed_s": 0.062,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "stage B: resumed from checkpoint 'reconcile-run-001' (no transcript needed)\n  skipped recorded attempts: ['sum every row']\n  outcome: verified\n  - sum every row [rejected] value=3200 verdict=False\n  - group by id [verified] value=2000 verdict=True\n  verified total: 2000 cents, rechecked by the current checker: True\n  effect proposal: {'op': 'remember'}\n  committed once. receipt:\n    {\"effect_id\": \"remember-verified-total\", \"payload\": {\"verified_total\": 2000}, \"run_id\": \"reconcile-run-001\", \"status\": \"committed\"}\n  repeating the same commit returns the original receipt: True\n"
+          }
+        ],
+        "workdir": "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-irmlugwg"
+      },
+      "replay": {
+        "checkpoint_bytes_after_stage_a": 1631,
+        "effect_fingerprint_after": null,
+        "effect_fingerprint_before": null,
+        "failures": [],
+        "runs": [
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-26yqy4th\\driver.py",
+              "stage-a"
+            ],
+            "command": "stage-a",
+            "elapsed_s": 0.062,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "stage A: inspecting Temp\\bruh-three-approach-26yqy4th\\reconcile.bru (nothing executes)\n  declared function: sum_rows(params=1)\n  declared function: total_by_id(params=1)\n  top-level actions: 0\n  outcome: rejected\n  - sum every row [rejected] value=3200 verdict=False\n  counterexample saved: candidate 'sum every row' assumed 'invoice ids are unique, so every row is one invoice'; recomputed from the actual input: id 'A' appears 2 times with amounts [1200, 1200]; first-occurrence total is 2000, candidate reported 3200\n  checkpoint written: Temp\\bruh-three-approach-26yqy4th\\checkpoint.json\n  budget: 1 of 2 attempts used, 1 remaining\n  pending action: continue\n  no remembered value exists (no verified result, no write)\n"
+          },
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-26yqy4th\\driver.py",
+              "replay"
+            ],
+            "command": "replay",
+            "elapsed_s": 0.032,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "replay: re-ran the recorded stage A attempt in a fresh process\n  - sum every row [rejected] value=3200 verdict=False\n  normalized attempt differences vs checkpoint: none\n  receipt store touched: False\n  replay invoked no live capabilities and performed no writes\n"
+          }
+        ],
+        "workdir": "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-26yqy4th"
+      },
+      "stale": {
+        "checkpoint_bytes_after_stage_a": 1631,
+        "effect_fingerprint_after": null,
+        "effect_fingerprint_before": null,
+        "failures": [],
+        "runs": [
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-4zf4ar5e\\driver.py",
+              "stage-a"
+            ],
+            "command": "stage-a",
+            "elapsed_s": 0.063,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "stage A: inspecting Temp\\bruh-three-approach-4zf4ar5e\\reconcile.bru (nothing executes)\n  declared function: sum_rows(params=1)\n  declared function: total_by_id(params=1)\n  top-level actions: 0\n  outcome: rejected\n  - sum every row [rejected] value=3200 verdict=False\n  counterexample saved: candidate 'sum every row' assumed 'invoice ids are unique, so every row is one invoice'; recomputed from the actual input: id 'A' appears 2 times with amounts [1200, 1200]; first-occurrence total is 2000, candidate reported 3200\n  checkpoint written: Temp\\bruh-three-approach-4zf4ar5e\\checkpoint.json\n  budget: 1 of 2 attempts used, 1 remaining\n  pending action: continue\n  no remembered value exists (no verified result, no write)\n"
+          },
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-4zf4ar5e\\driver.py",
+              "stale"
+            ],
+            "command": "stale",
+            "elapsed_s": 0.031,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "stale: resuming the checkpoint against a changed fixture (rows_conflict.json)\n  reason: fixture revision mismatch: the fixture changed since this checkpoint was recorded\n  resume ok: False\n  report: None (a stale checkpoint never commits)\n  restart path: restart path: rerun the experiment from the beginning; a stale or inconsistent checkpoint can never commit\n"
+          }
+        ],
+        "workdir": "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-4zf4ar5e"
+      }
+    },
+    "C": {
+      "conflict": {
+        "checkpoint_bytes_after_stage_a": null,
+        "effect_fingerprint_after": null,
+        "effect_fingerprint_before": null,
+        "failures": [],
+        "runs": [
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "C:\\Workspace\\bruh\\docs\\experiments\\three-approach\\approach_c\\shim.py",
+              "conflict",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-q13la8r8"
+            ],
+            "command": "conflict",
+            "elapsed_s": 0.032,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "conflict: fixture rows_conflict.json\n  outcome: unresolved\n  question: which record governs? id 'A' appears with 1200 and 1250 cents; neither first-wins nor last-wins is authorized\n  attempts spent: 0\n  writes: none\n"
+          }
+        ],
+        "workdir": "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-q13la8r8"
+      },
+      "handoff": {
+        "checkpoint_bytes_after_stage_a": 1355,
+        "effect_fingerprint_after": "da089eb29742478f1f473d1f9c5d161f164a0fb4ce245bb036984fae811923a1",
+        "effect_fingerprint_before": null,
+        "failures": [],
+        "runs": [
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "C:\\Workspace\\bruh\\docs\\experiments\\three-approach\\approach_c\\shim.py",
+              "stage-a",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-tdivrq6f"
+            ],
+            "command": "stage-a",
+            "elapsed_s": 0.078,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "3200\nstage A: approach C (bruh0 candidates + Python shim), stop after 1 attempt\n  outcome: rejected\n  - sum every row value=3200 verdict=rejected\n  counterexample saved: candidate 'sum every row' assumed 'invoice ids are unique, so every row is one invoice'; recomputed from the actual input: id 'A' appears 2 times with amounts [1200, 1200]; first-occurrence total is 2000, candidate reported 3200\n  attempts spent: 1\n  checkpoint bytes: 1355\n  pending action: continue\n  writes: none (a checkpoint is not the effect)\n"
+          },
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "C:\\Workspace\\bruh\\docs\\experiments\\three-approach\\approach_c\\shim.py",
+              "stage-b",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-tdivrq6f"
+            ],
+            "command": "stage-b",
+            "elapsed_s": 0.062,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "stage B: resumed from checkpoint 'reconcile-run-001' (no transcript needed)\n  skipped recorded attempts: ['sum every row']\n2000\n  outcome: verified\n  - group by id value=2000 verdict=verified\n  attempts spent: 1\n  verified total: 2000\n  rechecked by the current checker: True\n  writes: committed\n"
+          }
+        ],
+        "workdir": "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-tdivrq6f"
+      },
+      "replay": {
+        "checkpoint_bytes_after_stage_a": 1355,
+        "effect_fingerprint_after": null,
+        "effect_fingerprint_before": null,
+        "failures": [],
+        "runs": [
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "C:\\Workspace\\bruh\\docs\\experiments\\three-approach\\approach_c\\shim.py",
+              "stage-a",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-a8fmxzg5"
+            ],
+            "command": "stage-a",
+            "elapsed_s": 0.078,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "3200\nstage A: approach C (bruh0 candidates + Python shim), stop after 1 attempt\n  outcome: rejected\n  - sum every row value=3200 verdict=rejected\n  counterexample saved: candidate 'sum every row' assumed 'invoice ids are unique, so every row is one invoice'; recomputed from the actual input: id 'A' appears 2 times with amounts [1200, 1200]; first-occurrence total is 2000, candidate reported 3200\n  attempts spent: 1\n  checkpoint bytes: 1355\n  pending action: continue\n  writes: none (a checkpoint is not the effect)\n"
+          },
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "C:\\Workspace\\bruh\\docs\\experiments\\three-approach\\approach_c\\shim.py",
+              "replay",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-a8fmxzg5"
+            ],
+            "command": "replay",
+            "elapsed_s": 0.063,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "3200\nreplay: re-ran the recorded stage A attempt in a fresh process\n  - sum every row value=3200 verdict=rejected\n  differences: none\n  effect fingerprint changed: False\n"
+          }
+        ],
+        "workdir": "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-a8fmxzg5"
+      },
+      "stale": {
+        "checkpoint_bytes_after_stage_a": 1355,
+        "effect_fingerprint_after": null,
+        "effect_fingerprint_before": null,
+        "failures": [],
+        "runs": [
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "C:\\Workspace\\bruh\\docs\\experiments\\three-approach\\approach_c\\shim.py",
+              "stage-a",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-unsnarqo"
+            ],
+            "command": "stage-a",
+            "elapsed_s": 0.078,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "3200\nstage A: approach C (bruh0 candidates + Python shim), stop after 1 attempt\n  outcome: rejected\n  - sum every row value=3200 verdict=rejected\n  counterexample saved: candidate 'sum every row' assumed 'invoice ids are unique, so every row is one invoice'; recomputed from the actual input: id 'A' appears 2 times with amounts [1200, 1200]; first-occurrence total is 2000, candidate reported 3200\n  attempts spent: 1\n  checkpoint bytes: 1355\n  pending action: continue\n  writes: none (a checkpoint is not the effect)\n"
+          },
+          {
+            "argv": [
+              "<HOME>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+              "C:\\Workspace\\bruh\\docs\\experiments\\three-approach\\approach_c\\shim.py",
+              "stale",
+              "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-unsnarqo"
+            ],
+            "command": "stale",
+            "elapsed_s": 0.031,
+            "returncode": 0,
+            "stderr": "",
+            "stdout": "stale: resuming the checkpoint against a changed fixture (rows_conflict.json)\n  reason: fixture revision changed\n  restart path: run stage-a again against the current fixture\n  writes: none (a stale checkpoint never commits)\n"
+          }
+        ],
+        "workdir": "<HOME>\\AppData\\Local\\Temp\\bruh-three-approach-unsnarqo"
+      }
+    }
+  },
+  "study": "three approaches to the same invoice task"
+}

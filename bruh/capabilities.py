@@ -10,12 +10,21 @@ import datetime
 import time
 
 
-def default_registry(store=None):
+def default_registry(store=None, flow_policy=None):
     """Build the default capability registry.
 
     Each call gets its own session memory: `remember`/`recall` are backed by
     a dict created fresh for this registry, so a new interpreter can never
     inherit the last task's remembered values.
+
+    `flow_policy` is an optional host callable, checked on every `remember`
+    write as ``flow_policy(key, value)``. A falsy return rejects the write
+    with a clean capability error, so the host owns an explicit checkpoint
+    on the only channel that puts data into persistent memory. The policy
+    sees the key and the value, not their provenance: this is a host-checked
+    write path, not language-level taint tracking. Without a policy, a
+    program granted both capabilities can still route recalled data into a
+    new remembered write unchecked.
 
     Pass `store` explicitly to share memory between registries (for example,
     a host that wants one interpreter's handoff notes visible to the next
@@ -33,7 +42,12 @@ def default_registry(store=None):
         if len(args) != 2:
             raise _err("remember(key, value) takes 2 arguments", line)
         key, value = args
-        memory[key if isinstance(key, str) else str(key)] = value
+        key = key if isinstance(key, str) else str(key)
+        if flow_policy is not None and not flow_policy(key, value):
+            # Trust model 4 (verification is independent): the host, not the
+            # program, decides whether this write may enter persistent memory.
+            raise _err("the host flow policy rejected this remember() write", line)
+        memory[key] = value
         return "ok"
 
     def recall(args, line):

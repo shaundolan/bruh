@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Opt-in flow policy for persistent memory (queue 09, item 2):
+  `default_registry(store=..., flow_policy=callable)` gained a host-side
+  checkpoint the interpreter consults on every `remember` write; if the
+  policy returns false the write is refused with a clean bruh error and
+  nothing enters persistent memory. A probe first proved the gap: a plain
+  interpreter holding both `recall` and `remember` could route recalled
+  data into a new remembered write with no host check. The trial profile
+  already denies persistent-memory capabilities by default; the flow
+  policy is the opt-in checked path when a host grants `remember` at all.
+  Honest boundary: the policy sees key and value, not provenance - it is
+  not taint tracking, and a registry built without a policy remains
+  unconstrained (documented in trust-model §5). Regression tests: 5
+  `TestInformationFlow` tests.
+
 - Tamper-evident audit trail (queue 09, item 1): `bruh/auditlog.py` — a
   hash-chained, append-only JSONL trail that only the host monitor writes.
   Every record carries `prev_hash` and a sha256 over its canonical JSON;

@@ -6,6 +6,23 @@ next runnable experiment. New entries are prepended.
 
 ## Queue 09 begins: tamper-evident audit trail (2026-12-28)
 
+- **Completed (item 2 follow-up, same session):** information-flow
+  control. Probe results: (A) a plain interpreter with both `recall` and
+  `remember` routed recalled data into a new remembered write with no
+  host check and no flow trace in the audit log - gap confirmed;
+  (B) the trial profile blocked the same source with its safety gate;
+  (C) a recall-only registry denied `remember` and audited
+  `capability_denied`; (D) `default_registry` had no host-checked write
+  path at all. Shipped: `default_registry` now takes an opt-in
+  `flow_policy(key, value)` the host checks on every `remember` write
+  (refusal is a clean bruh error; nothing is written) - commit 053550a,
+  5 regression tests (`TestInformationFlow`). Rejected: identity-based
+  provenance tagging (heuristic, would overstate) and interpreter-level
+  taint tracking (too large for this queue). Trust-model §5 IFC row is
+  🟡: the policy sees key and value, not provenance, and a registry
+  without a policy stays unconstrained until language-level taint
+  tracking ships. Roadmap item 2 checked with evidence.
+
 - **Completed:** queue 09 item 1. `bruh/auditlog.py` ships a hash-chained
   JSONL audit trail written only by the host monitor; `Interpreter` takes
   an `audit_trail` and mirrors every audited event (goal_run,

@@ -10,7 +10,7 @@ and a JSON protocol for machine orchestration.
 
 Everything here actually runs: lexer, recursive-descent parser, tree-walking
 interpreter, capability registry, REPL, agent protocol server, a self-hosted
-interpreter written in bruh, and a 242-test suite. No placeholders.
+interpreter written in bruh, and a 314-test suite. No placeholders.
 
 ```
 bruh> let x = 6

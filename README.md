@@ -402,13 +402,19 @@ bruh/
   experiments.py    manifest-driven candidate experiments (queue item 05)
   checkpoints.py    versioned JSON checkpoints, validation, resume (queue item 06)
   store.py          host-owned SQLite receipt store, one write = one receipt (06)
+  auditlog.py       hash-chained audit trail, tamper-evident (queue item 09)
+  intent_report.py  declared intents beside observed behavior (queue item 09)
+  beliefs.py        epistemic status tagging: told/observed/established/
+                    authorized/cannot-know (queue item 10)
+  sandbox.py        subprocess-isolated goal execution (queue item 09)
+  worker.py         child-process entry point for isolated runs
   repl.py           CLI: run files / goals, interactive REPL, agent protocol
 tests/
   golden/
     protocol_pairs.json  golden request/response pairs for the agent protocol
-  test_bruh.py      242 tests: lexer, parser, semantics, agentic features, protocol,
+  test_bruh.py      284 tests: lexer, parser, semantics, agentic features, protocol,
                     checkpoints, receipt store, calculator apps, repair driver,
-                    thick client, web bridge, self-hosting
+                    thick client, web bridge, self-hosting, beliefs
   test_web.py       21 tests: web session manager, HTTP bridge, steering worker
                     (concurrency, reset, dead child, idle eviction, fast input)
   conformance/

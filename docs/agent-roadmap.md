@@ -181,17 +181,27 @@ but no single runtime concept keeps them apart: nothing in the report
 path stops a `told` fact from being read as `established`, which is
 exactly the failure the §1 finding committed.
 
-- [ ] `bruh/beliefs.py`: a host-side module that tags every fact a host
+- [x] `bruh/beliefs.py`: a host-side module that tags every fact a host
   report carries with one of the five statuses from trust-model §6,
   mapping each status to the shipped source that justifies it
   (declarations -> told, audit events -> observed, checker verdicts on
   original input -> established, grants/manifest allowance ->
-  authorized, unresolved conflicts -> cannot-know).
-- [ ] Non-promotion regression: a program's own claims - printed
+  authorized, unresolved conflicts -> cannot-know). Evidence:
+  `FACT_STATUS_MAP`, `tag()`, `establish()`, `cannot_know()` and
+  `check_status()` shipped; `establish()` is the only promotion path
+  and refuses missing/empty/non-dict evidence with `PromotionError`
+  (commit c169ced).
+- [x] Non-promotion regression: a program's own claims - printed
   output, its `audit()` entries, declared intents - can never be
   tagged `established`; only host-verified facts get that status.
-- [ ] Wire the tags into the intent report so report consumers read
-  statuses, not raw fields.
+  Evidence: 7 `TestBeliefs` regressions, including a program that
+  prints "VERIFIED" and still gets nothing established, and the
+  `establish()` guard rejecting evidence-free promotion (c169ced).
+- [x] Wire the tags into the intent report so report consumers read
+  statuses, not raw fields. Evidence: `build_intent_report` now
+  carries a `fact_statuses` field mapped from `FACT_STATUS_MAP`;
+  `established` is deliberately absent because no shipped report
+  field is host-verified by itself (c169ced).
 
 **Exit**: no shipped report path can label a program-claimed fact as
 host-verified, each §6 status maps to a shipped field or is honestly

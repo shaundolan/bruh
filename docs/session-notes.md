@@ -4,6 +4,28 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## Queue 10: epistemic status at runtime (2026-12-28)
+
+- **Completed (queue 10, items 1-3):** epistemic status tagging.
+  `bruh/beliefs.py` (new) names the five trust-model §6 statuses -
+  told, observed, established, authorized, cannot-know - with
+  `FACT_STATUS_MAP` mapping each shipped intent-report field to its
+  honest status; `established` is deliberately absent because no
+  report field is host-verified by itself. `establish()` is the only
+  promotion path: missing, empty or non-dict evidence raises
+  `PromotionError`, so program output, `audit()` entries and declared
+  intents can never become `established`. `build_intent_report` now
+  carries a `fact_statuses` field (commit c169ced, code+tests).
+  Regressions: 7 `TestBeliefs` tests. Checks: test_bruh 284 OK,
+  test_web 21 OK (one transient socket flake cleared on rerun),
+  conformance 24/24.
+- **Assumption challenged:** whether "established" could ever be a
+  report field by itself - answer is no, absence from the map is the
+  honest signal; only host-measured evidence promotes.
+- **Next:** scan roadmap for the next queue; remaining honest rows
+  in trust-model §5 are OS-level isolation, taint tracking and an
+  automatic intent matcher.
+
 ## Queue 09 begins: tamper-evident audit trail (2026-12-28)
 
 - **Completed (06b, same session):** structured checker verdicts.

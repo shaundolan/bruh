@@ -20,6 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Epistemic status tagging (queue 10): `bruh/beliefs.py` names the
+  five statuses from the trust model - told, observed, established,
+  authorized, cannot-know - and `FACT_STATUS_MAP` maps each shipped
+  intent-report field to its honest status, with `established`
+  deliberately absent because no report field is host-verified by
+  itself. `establish()` is the only promotion path and requires
+  non-empty host-measured evidence, so program output, `audit()`
+  entries and declared intents can never become `established`; the
+  intent report now carries a `fact_statuses` field. Regression
+  tests: 7 `TestBeliefs`.
+
 - Hostile-input hardening regressions (queue 09, item 5): probes ran
   5000-deep nested parens/brackets, unterminated strings, trailing
   garbage, NUL bytes, 1 MB literals, 20k-statement floods and

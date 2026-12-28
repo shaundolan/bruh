@@ -203,6 +203,22 @@ A design that keeps these five statuses apart cannot quietly promote a
 `told` fact into an `established` one — which is exactly the failure the
 §1 finding committed.
 
+The separation is now a runtime concept, not just a reading discipline
+(queue 10): `bruh/beliefs.py` names the five statuses, and
+`FACT_STATUS_MAP` says which shipped intent-report field carries which
+one — declarations stay **told**, audit-derived fields stay
+**observed**, grants are **authorized**, and `established` is
+deliberately absent because no shipped report field is host-verified
+by itself. `establish()` is the only promotion path and requires
+non-empty host-measured evidence (a checker verdict on original input,
+a replay comparison), so program output, `audit()` entries and
+declarations can never become **established**. The intent report now
+carries a `fact_statuses` field so consumers read statuses, not raw
+fields; 7 `TestBeliefs` regressions pin the separation. Honest
+boundary: the guard stops a *program* from self-promoting; a host that
+calls `establish()` without real verification would be lying on the
+host's side of the line, which no module can detect.
+
 ## 7. The defining principle
 
 > Every declaration is a claim. Every permission is externally granted.

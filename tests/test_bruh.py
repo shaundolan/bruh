@@ -3038,6 +3038,95 @@ fn noisy(rows) {
 
 
 
+class TestExperimentBeliefs(unittest.TestCase):
+    """Queue 11: beliefs.establish() is a live path, not dead code. Every
+    experiment attempt record carries an epistemic status: the assumption
+    stays told, blocked is cannot-know, rejected is observed, and only a
+    checker verdict measured on the original input promotes via
+    establish()."""
+
+    EXP_SOURCE = '''
+fn double(n) {
+    return n * 2
+}
+'''
+
+    RECURSE_SOURCE = '''
+fn spiral(n) {
+    return spiral(n + 1)
+}
+'''
+
+    @staticmethod
+    def cand(name, fn):
+        return {"name": name, "fn": fn,
+                "assumption": "doubling preserves parity"}
+
+    def run_exp(self, source, candidates, fixture, checker, **kwargs):
+        from bruh.experiments import run_experiment
+        manifest = {"version": 1, "candidates": candidates}
+        return run_experiment(source, manifest, fixture, checker, **kwargs)
+
+    def test_verified_attempt_is_promoted_with_host_evidence(self):
+        from bruh.beliefs import ESTABLISHED
+        r = self.run_exp(self.EXP_SOURCE, [self.cand("double", "double")],
+                         21, lambda fixt, value: value == 42)
+        rec = r["attempts"][0]
+        self.assertEqual(rec["status"], "verified")
+        self.assertEqual(rec["belief"]["status"], ESTABLISHED)
+        self.assertTrue(rec["belief"]["source"].startswith("host-verified:"))
+        self.assertIn("checker", rec["belief"]["source"])
+
+    def test_rejected_attempt_is_observed_not_established(self):
+        from bruh.beliefs import ESTABLISHED, OBSERVED
+        r = self.run_exp(self.EXP_SOURCE, [self.cand("double", "double")],
+                         21, lambda fixt, value: value != 42)
+        rec = r["attempts"][0]
+        self.assertEqual(rec["status"], "rejected")
+        self.assertEqual(rec["belief"]["status"], OBSERVED)
+        self.assertNotEqual(rec["belief"]["status"], ESTABLISHED)
+
+    def test_blocked_attempt_is_cannot_know(self):
+        from bruh.beliefs import CANNOT_KNOW, ESTABLISHED
+        r = self.run_exp(self.RECURSE_SOURCE,
+                         [self.cand("spiral", "spiral")],
+                         21, lambda fixt, value: True)
+        rec = r["attempts"][0]
+        self.assertEqual(rec["status"], "blocked")
+        self.assertEqual(rec["error_code"], "recursion_exhausted")
+        self.assertEqual(rec["belief"]["status"], CANNOT_KNOW)
+        self.assertNotEqual(rec["belief"]["status"], ESTABLISHED)
+
+    def test_assumption_stays_told_on_every_path(self):
+        from bruh.beliefs import ESTABLISHED, TOLD
+        runs = [
+            self.run_exp(self.EXP_SOURCE, [self.cand("double", "double")],
+                         21, lambda fixt, value: value == 42),
+            self.run_exp(self.EXP_SOURCE, [self.cand("double", "double")],
+                         21, lambda fixt, value: value != 42),
+            self.run_exp(self.RECURSE_SOURCE, [self.cand("spiral", "spiral")],
+                         21, lambda fixt, value: True),
+        ]
+        for r in runs:
+            belief = r["attempts"][0]["assumption_belief"]
+            self.assertEqual(belief["status"], TOLD)
+            self.assertNotEqual(belief["status"], ESTABLISHED)
+
+    def test_checkpoint_roundtrips_with_belief_fields(self):
+        from bruh.checkpoints import (compare_attempts, make_checkpoint,
+                                      validate_checkpoint)
+        from bruh.experiments import run_experiment
+        manifest = {"version": 1,
+                    "candidates": [self.cand("double", "double")]}
+        report = run_experiment(self.EXP_SOURCE, manifest, 21,
+                                lambda fixt, value: value == 42)
+        ckpt = make_checkpoint("run-beliefs", self.EXP_SOURCE, 21,
+                               manifest, report)
+        self.assertEqual(validate_checkpoint(ckpt), [])
+        rec = report["attempts"][0]
+        self.assertEqual(compare_attempts(rec, dict(rec)), [])
+
+
 class TestCheckpoints(unittest.TestCase):
     """Versioned JSON checkpoints: content-addressed claims (queue item 06)."""
 

@@ -21,6 +21,13 @@ Deterministic ordering: explicit ``priority`` ascending first, then
 declaration order. The search stops at the first verified candidate or
 when the attempt limit is reached.
 
+Every attempt record carries its own epistemic status (queue 11): the
+candidate's ``assumption`` stays ``told`` (it is a prediction, never
+promoted), a blocked candidate records ``cannot-know``, a rejected one
+is ``observed`` (the checker measured it and said no), and a verified
+one is promoted only through ``beliefs.establish()`` with the checker
+verdict on the original input as host evidence.
+
 Outcome codes: ``invalid_input``, ``rejected``, ``blocked``,
 ``exhausted``, ``verified``.
 """
@@ -30,6 +37,7 @@ import json
 from contextlib import redirect_stdout
 
 from .analysis import inspect_source
+from .beliefs import CANNOT_KNOW, OBSERVED, TOLD, establish, tag
 from .interpreter import BruhError
 from .parser import ParseError, parse
 from .runner import BudgetExhausted, ResultNotSerializable, StructuredRun, _serialize
@@ -160,6 +168,16 @@ def _run_candidate(source, cand, fixture, checker, max_budget, modules, registry
         "candidate": cand["name"],
         "fn": cand["fn"],
         "assumption": cand["assumption"],  # predicted, before any evidence
+        # Epistemic status (queue 11): the assumption is a prediction and
+        # stays told; a blocked attempt has no evidence either way, so the
+        # belief starts as an honest cannot-know fact. Only the checker
+        # phase below may ever change it.
+        "assumption_belief": tag(
+            "assumption", cand["assumption"], TOLD,
+            "predicted by the candidate author before any evidence"),
+        "belief": tag(
+            "candidate_value", None, CANNOT_KNOW,
+            "candidate blocked before the checker ran; no evidence either way"),
         "status": "blocked",
         "value": None,
         "value_type": None,
@@ -221,6 +239,17 @@ def _run_candidate(source, cand, fixture, checker, max_budget, modules, registry
     rec["value_type"] = type_name
     rec["verdict"] = verdict
     rec["status"] = "verified" if verdict else "rejected"
+    # The checker is the host, and it measured on the original input, so
+    # this is the one place a fact may be promoted past observed.
+    observed = tag("candidate_value", json_value, OBSERVED,
+                   "checker measured the value on the original input")
+    if verdict:
+        rec["belief"] = establish(
+            observed, {"checker": "host verdict on original input"})
+    else:
+        rec["belief"] = tag(
+            "candidate_value", json_value, OBSERVED,
+            "checker measured the value on the original input and said no")
     rec["evidence"]["output"] = list(interp.output)
     rec["evidence"]["cost"] = interp.budget_snapshot()
     return rec

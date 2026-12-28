@@ -4,6 +4,36 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## Three-approach measurement study (2026-12-28)
+
+- **Completed:** ran the roadmap's "how to decide whether bruh is earning
+  its place" experiment: three approaches to the same invoice task - A
+  (stdlib Python coordinator), B (v0.3 host + the flagship driver, run from
+  temp copies), C (bruh0 candidate program + Python shim) - four scenarios
+  each (handoff, conflict, stale, replay), all passing. Everything lives in
+  docs/experiments/three-approach/ with the harness (measure.py), writeup
+  (README.md) and raw results (results/raw.json).
+- **Honest finding:** the 30% handoff-context target was tested and FAILED.
+  Checkpoints after stage-a: A 1355, B 1631, C 1355 bytes; min(B, C) = 1355
+  is not <= 0.70 x 1355 = 948.5. C's checkpoint is byte-identical to plain
+  stdlib Python. Strongest counterexample: A reached the same correctness
+  with 458 task-local lines and no language platform while C needed 498
+  task-local + 3435 platform lines, and C had to rewrite the host-only
+  range() with while loops. Per the roadmap clause, the simpler baseline
+  wins; what it taught us is disclosed, no saving is claimed.
+- **Checks:** measure.py battery 12/12 scenario runs rc 0 with equal
+  correctness; examples/reconcile committed state hashed before/after by the
+  harness and unchanged; test suite untouched (242 tests OK at 128ad72).
+- **Assumption challenged:** that a language-only candidate program would
+  shrink the handoff bundle. It did not - the checkpoint schema dominates
+  the byte count, not the language the candidates are written in.
+- **Unresolved:** cost axis unmeasured for A/C (budget_used null);
+  calculator task unmeasured; fresh-process LLM trials outside deterministic
+  scope.
+- **Smallest next experiment:** queue 09 (hostile-author hardening), starting
+  by reading docs/trust-model.md; the calculator task battery can reuse
+  measure.py once a fixture and candidate pair exist.
+
 ## bruh0 maps (2026-12-28)
 
 - **Completed:** bruh0 learned map literals (language proposal section 4,

@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Three-approach measurement study (docs/experiments/three-approach/): the
+  roadmap's "does the language reduce work" question, run against the same
+  invoice task with three coordinators - stdlib Python (A), the v0.3 host
+  with the flagship driver (B), and a bruh0 candidate program with a Python
+  shim (C) - each passing four scenarios (handoff, conflict, stale, replay)
+  under a held-constant manifest, checker rules and interruption point. The
+  30% handoff-context target was tested and failed (checkpoints: A 1355,
+  B 1631, C 1355 bytes); approach C's checkpoint is byte-identical to
+  stdlib Python's, and the study records the strongest counterexample and
+  the unmeasured axes (cost axis for A/C, calculator task, LLM trials).
+  Results, exact commands, environment and guard hashes are in
+  results/raw.json; approach B runs only from temp copies, so the committed
+  example state is provably untouched.
+
 - Web steering view (queue item 07): `apps/web/index.html` carries a separate
   **flagship experiment: reconcile** card, and `apps/web/steering_worker.py`
   is a JSON-lines worker that imports the same example driver the CLI runs,

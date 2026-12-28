@@ -207,6 +207,32 @@ exactly the failure the §1 finding committed.
 host-verified, each §6 status maps to a shipped field or is honestly
 absent, and regressions pin the separation.
 
+### 11 • Give beliefs a live path in the experiment runner | epistemics
+
+Queue 10 shipped the tagging vocabulary and the `establish()` guard,
+but only tests call the guard. The experiment runner is the first
+shipped host path where evidence is genuinely host-measured - the
+checker sees the original input - so it deserves the real promotion
+instead of a dead import.
+
+- [ ] Wire `bruh/beliefs.py` into the attempt records of
+  `bruh/experiments.py`: the candidate's assumption stays `told`
+  (predicted, never promoted), a blocked candidate records an honest
+  `cannot-know` fact, a rejected candidate is `observed` (the checker
+  measured it and said no), and a verified candidate is promoted only
+  through `establish()`, with the checker verdict on the original
+  input as the host evidence.
+- [ ] Regressions pin the separation on the live path: a verified
+  record carries status `established` with a `host-verified:` source,
+  rejected and blocked records never become `established`, the
+  assumption never becomes `established`, and the new fields keep
+  checkpoint export, comparison and validation round-tripping.
+
+**Exit**: `establish()` is called by shipped host code with real
+measured evidence, no experiment result path can label a program
+claim as verified, and checkpoints still round-trip with the new
+fields.
+
 ## How to decide whether bruh is earning its place
 
 Run the same invoice and calculator tasks with three approaches. Use a small standard-library Python implementation, v0.3 with an external coordinator, and the experimental bruh runner. Hold the model, task prompt, input fixtures, checker, permissions, budget and interruption point constant. Give each agent only the artifacts produced by its approach. Count the coordinator and manifest as part of the implementation.

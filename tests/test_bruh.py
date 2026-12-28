@@ -2031,6 +2031,206 @@ class TestStructuredRunner(unittest.TestCase):
         self.assertEqual(names.count('goal_finish'), 1)
 
 
+class TestComparison(unittest.TestCase):
+    source = """
+fn low(x) { print("low") return 1 }
+fn high(x) { return 2 }
+fn fail(x) { error("blocked") }
+fn spin(x) { while true { } }
+fn mutate(x) { x[0] = 9 return x }
+fn read(x) { return x }
+fn denied(x) { capability remember }
+"""
+
+    def setUp(self):
+        self.fixture = [3]
+        self.manifest = {"version": 1, "effect": {"op": "remember"}}
+        self.candidates("low", "high")
+
+    def candidates(self, *names):
+        self.manifest["candidates"] = [
+            {"name": n, "fn": n, "assumption": "test"} for n in names]
+
+    @staticmethod
+    def check(x, value):
+        return True
+
+    @staticmethod
+    def score(x, value):
+        return value
+
+    def run_case(self, mode="best_verified", checker=None, **kwargs):
+        from bruh.experiments import run_experiment
+        if mode == "best_verified":
+            kwargs.setdefault("scorer", self.score)
+        return run_experiment(self.source, self.manifest, self.fixture,
+                              checker or self.check, mode=mode, **kwargs)
+
+    def test_default_is_unchanged(self):
+        from bruh.experiments import run_experiment
+        report = run_experiment(self.source, self.manifest, self.fixture, self.check)
+        self.assertEqual(report, self.run_case("first_verified"))
+        self.assertEqual(report["value"], 1)
+        self.assertEqual(len(report["attempts"]), 1)
+        self.assertNotIn("mode", report)
+        self.assertNotIn("score", report["attempts"][0])
+
+    def test_collect_only(self):
+        report = self.run_case("evaluate_all")
+        self.assertEqual(report["outcome"], "evaluated")
+        self.assertEqual([a["value"] for a in report["attempts"]], [1, 2])
+        self.assertEqual(report["attempts"][0]["evidence"]["output"], ["low"])
+        self.assertIsNone(report["effect_proposal"])
+        self.assertFalse(report["verified"])
+
+    def test_quality_and_order(self):
+        report = self.run_case(scorer=lambda x, v: -v)
+        self.assertEqual(report["selected"], "low")
+        self.assertEqual(report["effect_proposal"], self.manifest["effect"])
+        costs = [a["evidence"]["cost"]["used"] for a in report["attempts"]]
+        self.assertGreater(costs[0], costs[1])
+        self.assertEqual(sum(costs), report["cost"]["budget_used_total"])
+        for priority, expected in [(None, "low"), (0, "high")]:
+            if priority is not None:
+                self.manifest["candidates"][1]["priority"] = priority
+            for _ in range(3):
+                self.assertEqual(self.run_case(scorer=lambda x, v: 0)["selected"],
+                                 expected)
+
+    def test_only_passes_scored(self):
+        seen = []
+        report = self.run_case(checker=lambda x, v: v == 1,
+                               scorer=lambda x, v: seen.append(v) or v)
+        self.assertEqual(seen, [1])
+        self.assertEqual(report["selected"], "low")
+        self.assertEqual(report["attempts"][1]["status"], "rejected")
+        report = self.run_case(checker=lambda x, v: False)
+        self.assertEqual(report["outcome"], "rejected")
+        self.assertIsNone(report["effect_proposal"])
+
+    def test_invalid_scores(self):
+        for bad in (None, True, "3", [], float("inf"), -float("inf"), float("nan")):
+            report = self.run_case(scorer=lambda x, v: bad)
+            self.assertEqual(report["outcome"], "unranked")
+            self.assertEqual(report["attempts"][0]["score_error"], "invalid_score")
+            self.assertIsNone(report["effect_proposal"])
+            json.dumps(report, allow_nan=False)
+        report = self.run_case(scorer=lambda x, v: 1 / (v - 1))
+        self.assertEqual(report["attempts"][0]["score_error"], "scorer_failed")
+        self.assertTrue(report["attempts"][0]["verdict"])
+        self.assertEqual(report["selected"], "high")
+
+    def test_host_contract(self):
+        from bruh.experiments import ExperimentError
+        for kwargs in ({"mode": "unknown"}, {"scorer": None},
+                       {"mode": "evaluate_all", "scorer": self.score},
+                       {"checker": lambda x, v: {"ok": False}},
+                       {"registry": default_registry()}):
+            with self.assertRaises(ExperimentError):
+                self.run_case(**kwargs)
+
+    def test_blocked_budget_and_audit(self):
+        self.candidates("spin", "fail", "denied", "high")
+        report = self.run_case(max_budget=40)
+        spin, fail, denied, high = report["attempts"]
+        self.assertEqual(spin["error_code"], "budget_exhausted")
+        self.assertEqual(spin["evidence"]["cost"]["used"], 40)
+        self.assertEqual(fail["status"], "blocked")
+        self.assertEqual(denied["evidence"]["audit"][0]["event"], "capability_denied")
+        self.assertEqual(high["evidence"]["audit"], [])
+        self.assertEqual(report["selected"], "high")
+
+    def test_audit_maps_are_snapshots(self):
+        self.source += """
+fn forge(x) {
+  try { capability remember } fallback {
+    let events = audit()
+    events[0]["event"] = "fake"
+  }
+  return 1
+}
+"""
+        self.candidates("forge")
+        rec = self.run_case()["attempts"][0]
+        self.assertEqual(rec["status"], "verified")
+        self.assertEqual(rec["evidence"]["audit"][0]["event"], "capability_denied")
+
+    def test_cyclic_value_does_not_abort_comparison(self):
+        self.source += "fn cycle(x) { x[0] = x return x }"
+        self.candidates("cycle", "low")
+        report = self.run_case()
+        self.assertEqual(report["attempts"][0]["error_code"], "unserializable_result")
+        self.assertEqual(report["selected"], "low")
+
+    def test_isolation(self):
+        self.candidates("mutate", "read")
+
+        def score(x, value):
+            result = value[0]
+            value.clear()
+            x.clear()
+            return result
+
+        report = self.run_case(scorer=score)
+        self.assertEqual(self.fixture, [3])
+        self.assertEqual([a["value"] for a in report["attempts"]], [[9], [3]])
+
+    def checkpoint(self, **kwargs):
+        from bruh.checkpoints import make_checkpoint
+        return make_checkpoint("compare", self.source, self.fixture, self.manifest,
+                               self.run_case(**kwargs))
+
+    def resume(self, cp, **kwargs):
+        from bruh.checkpoints import resume_experiment, revision
+        kwargs.setdefault("expected_revision", revision(cp))
+        return resume_experiment(cp, self.source, self.fixture, self.check,
+                                 **kwargs)
+
+    def test_partial_never_proposes(self):
+        self.manifest["attempt_limit"] = 1
+        cp = self.checkpoint()
+        self.assertEqual(cp["outcome"], "exhausted")
+        self.assertIsNone(cp["selected"])
+        self.assertIsNone(cp["effect_proposal"])
+        self.assertEqual(cp["pending_action"], "ask_human")
+        self.assertFalse(self.resume(cp, mode="best_verified", scorer=self.score)["ok"])
+
+    def test_resume_across_pass_and_recheck_earlier_winner(self):
+        def score(x, value):
+            return -value
+
+        for stop in (1, 2):
+            cp = self.checkpoint(stop_after=stop, scorer=score)
+            if stop == 1:
+                self.assertEqual(cp["pending_action"], "continue")
+                self.assertIsNone(cp["effect_proposal"])
+            report = self.resume(cp, mode="best_verified", scorer=score)["report"]
+            self.assertEqual(report["selected"], "low")
+            self.assertEqual(report["verification"][0]["candidate"], "low")
+            self.assertEqual(report["cost"]["attempts_used"], 2)
+            self.assertEqual(report["attempts"], self.run_case(scorer=score)["attempts"])
+            self.assertFalse(self.resume(cp, mode="best_verified", scorer=self.score)["ok"])
+
+    def test_collect_resume(self):
+        cp = self.checkpoint(mode="evaluate_all", stop_after=1)
+        report = self.resume(cp, mode="evaluate_all")["report"]
+        self.assertEqual(report["attempts"], self.run_case("evaluate_all")["attempts"])
+        self.assertIsNone(report["effect_proposal"])
+
+    def test_checkpoint_is_a_claim(self):
+        from bruh.checkpoints import revision
+        cp = self.checkpoint(stop_after=1)
+        self.assertFalse(self.resume(cp)["ok"])
+        opts = dict(mode="best_verified", scorer=self.score)
+        self.assertFalse(self.resume(cp, expected_revision=None, **opts)["ok"])
+        self.assertFalse(self.resume(cp, policy_version=2, **opts)["ok"])
+        self.assertFalse(self.resume(cp, max_budget=20, **opts)["ok"])
+        self.assertFalse(self.resume(cp, conflict_check=lambda x: "ambiguous", **opts)["ok"])
+        saved = revision(cp)
+        cp["attempts"][0]["score"] = 100
+        self.assertFalse(self.resume(cp, expected_revision=saved, **opts)["ok"])
+
+
 class TestExperimentRunner(unittest.TestCase):
     """Queue item 05: manifest-driven candidate experiments with fixed
     checks. Strategies compete; the checker is host-owned and always sees

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Optional `evaluate_all` and `best_verified` modes for host experiments,
+  with per-trial evidence, host scoring and schema 2 comparison checkpoints.
+  The default still stops at the first verified answer and uses schema 1.
+
 - Web steering view (queue item 07): `apps/web/index.html` carries a separate
   **flagship experiment: reconcile** card, and `apps/web/steering_worker.py`
   is a JSON-lines worker that imports the same example driver the CLI runs,

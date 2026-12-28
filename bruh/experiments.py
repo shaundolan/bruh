@@ -18,15 +18,16 @@ failing checker is an error (``ExperimentError``), never a pass. Only a
 verified result can produce an effect proposal.
 
 Deterministic ordering: explicit ``priority`` ascending first, then
-declaration order. The search stops at the first verified candidate or
+declaration order. By default the search stops at the first verified candidate or
 when the attempt limit is reached.
 
-Outcome codes: ``invalid_input``, ``rejected``, ``blocked``,
-``exhausted``, ``verified``.
+Comparison modes collect all attempts and optionally rank verified values.
 """
 
 import io
 import json
+import math
+from copy import deepcopy
 from contextlib import redirect_stdout
 
 from .analysis import inspect_source
@@ -139,7 +140,8 @@ def _screen_inputs(fixture, input_validator=None, conflict_check=None):
     return None, None
 
 
-def _run_candidate(source, cand, fixture, checker, max_budget, modules, registry):
+def _run_candidate(source, cand, fixture, checker, max_budget, modules, registry,
+                   comparison=False):
     """Evaluate one candidate in a fresh interpreter. The checker sees
     the original fixture, never the candidate's copied input."""
     rec = {
@@ -161,6 +163,12 @@ def _run_candidate(source, cand, fixture, checker, max_budget, modules, registry
                 modules=modules,
                 capability_registry=dict(registry or {}),
                 budget_units=max_budget)
+            if comparison:
+                # Keep host observations separate from maps exposed by audit().
+                rec["evidence"]["audit"] = interp.audit_log
+                audit_fn = interp.builtins["audit"]
+                interp.builtins["audit"] = lambda args, line: deepcopy(
+                    audit_fn(args, line))
             try:
                 interp.run_source(source)
                 fn = interp._lookup_function(cand["fn"], 0)
@@ -187,8 +195,10 @@ def _run_candidate(source, cand, fixture, checker, max_budget, modules, registry
                 return rec
             try:
                 json_value, type_name = _serialize(value)
-            except ResultNotSerializable as exc:
-                rec["error"] = exc.message
+            except (ResultNotSerializable, RecursionError) as exc:
+                if isinstance(exc, RecursionError) and not comparison:
+                    raise
+                rec["error"] = getattr(exc, "message", "cyclic or deeply nested result")
                 rec["error_code"] = "unserializable_result"
                 rec["evidence"]["output"] = list(interp.output)
                 rec["evidence"]["cost"] = interp.budget_snapshot()
@@ -196,13 +206,7 @@ def _run_candidate(source, cand, fixture, checker, max_budget, modules, registry
     except (BruhError, BudgetExhausted, ResultNotSerializable):
         raise  # unreachable; keeps structure explicit
     # checker phase: original input, candidate value, host-supplied logic
-    try:
-        verdict = bool(checker(fixture, json_value))
-    except ExperimentError:
-        raise
-    except Exception as exc:
-        raise ExperimentError(
-            f"checker failed for candidate {cand['name']!r}: {exc}")
+    verdict = _check_value(checker, fixture, json_value, cand["name"], comparison)
     rec["value"] = json_value
     rec["value_type"] = type_name
     rec["verdict"] = verdict
@@ -212,9 +216,26 @@ def _run_candidate(source, cand, fixture, checker, max_budget, modules, registry
     return rec
 
 
+def _check_value(checker, fixture, json_value, name, comparison):
+    try:
+        if comparison:
+            verdict = checker(deepcopy(fixture), deepcopy(json_value))
+            if type(verdict) is not bool:
+                raise ExperimentError("comparison checker must return a boolean")
+        else:
+            verdict = bool(checker(fixture, json_value))
+    except ExperimentError:
+        raise
+    except Exception as exc:
+        raise ExperimentError(
+            f"checker failed for candidate {name!r}: {exc}")
+    return verdict
+
+
 def run_experiment(source, manifest, fixture, checker, input_validator=None,
                    conflict_check=None, max_budget=10000, modules=None,
-                   registry=None, stop_after=None):
+                   registry=None, stop_after=None, *, mode="first_verified",
+                   scorer=None):
     """Run the experiment described by ``manifest`` against ``fixture``.
 
     ``checker(fixture, value)`` is host-supplied and must return a truthy
@@ -228,7 +249,12 @@ def run_experiment(source, manifest, fixture, checker, input_validator=None,
     host-supplied module source; anything else is blocked. ``registry`` is
     the deterministic capability allowlist (default: empty, so
     remember/clock are denied).
+
+    Comparison modes require a boolean checker and an empty registry.
+    evaluate_all collects evidence only. best_verified maximizes the
+    host's scorer(fixture, value) over verified results.
     """
+    _check_mode(mode, scorer, registry)
     candidates, limit, effect = _validate_manifest(manifest)
     if not callable(checker):
         raise ExperimentError("checker must be a host callable")
@@ -264,6 +290,9 @@ def run_experiment(source, manifest, fixture, checker, input_validator=None,
         "cost": {"attempts_used": 0, "budget_used_total": 0},
     }
 
+    if mode != "first_verified":
+        report.update(mode=mode, selected=None, complete=False)
+
     # Input contract check (shared with resume): a validator problem is
     # its own outcome, zero attempts; an ambiguity question short-circuits
     # after it. No authorized strategy may guess which record governs.
@@ -273,37 +302,83 @@ def run_experiment(source, manifest, fixture, checker, input_validator=None,
         report["problem"] = problem
         return report
 
-    # Deterministic order: explicit priority ascending, then declaration order.
+    return _evaluate(report, candidates, limit, effect, source, fixture, checker,
+                     max_budget, modules, registry, stop_after, mode, scorer)
+
+
+def _check_mode(mode, scorer, registry):
+    if mode not in ("first_verified", "evaluate_all", "best_verified"):
+        raise ExperimentError("unknown experiment mode")
+    if mode != "first_verified" and registry:
+        raise ExperimentError("comparison requires an empty capability registry")
+    if mode == "best_verified":
+        if not callable(scorer):
+            raise ExperimentError("best_verified requires a host scorer")
+    elif scorer is not None:
+        raise ExperimentError("only best_verified accepts a scorer")
+
+
+def _score(rec, scorer, fixture):
+    rec.update(score=None, score_error=None)
+    if rec["status"] != "verified":
+        return
+    try:
+        score = scorer(deepcopy(fixture), deepcopy(rec["value"]))
+    except Exception:
+        rec["score_error"] = "scorer_failed"
+        return
+    if type(score) is int or (type(score) is float and math.isfinite(score)):
+        rec["score"] = score
+    else:
+        rec["score_error"] = "invalid_score"
+
+
+def _evaluate(report, candidates, limit, effect, source, fixture, checker,
+              max_budget, modules, registry, stop_after, mode, scorer):
+    attempts = report["attempts"]
+    comparison = mode != "first_verified"
     ordered = candidate_order(candidates)
+    for _, cand in ordered[len(attempts):limit]:
+        if stop_after is not None and len(attempts) >= stop_after:
+            break
+        rec = _run_candidate(source, cand, fixture, checker, max_budget,
+                             modules, None if comparison else registry, comparison)
+        if scorer is not None:
+            _score(rec, scorer, fixture)
+        attempts.append(rec)
+        report["cost"]["budget_used_total"] += rec["evidence"]["cost"]["used"]
+        if not comparison and rec["status"] == "verified":
+            break
+    report["cost"]["attempts_used"] = len(attempts)
 
-    tried = 0
-    for _, cand in ordered:
-        if tried >= limit:
-            break
-        if stop_after is not None and tried >= stop_after:
-            break
-        tried += 1
-        rec = _run_candidate(source, cand, fixture, checker,
-                             max_budget, modules, registry)
-        report["attempts"].append(rec)
-        cost = rec["evidence"]["cost"]
-        if cost:
-            report["cost"]["budget_used_total"] += cost["used"]
-        if rec["status"] == "verified":
-            report["outcome"] = "verified"
-            report["verified"] = True
-            report["value"] = rec["value"]
-            report["value_type"] = rec["value_type"]
-            report["effect_proposal"] = effect  # only verified results propose effects
-            break
-    report["cost"]["attempts_used"] = tried
+    verified = [rec for rec in attempts if rec["status"] == "verified"]
+    if comparison:
+        report["complete"] = len(attempts) == len(ordered)
+        if not report["complete"]:
+            report["outcome"] = "exhausted" if len(attempts) >= limit else "paused"
+            return report
 
-    if report["outcome"] != "verified":
-        statuses = [rec["status"] for rec in report["attempts"]]
-        if "rejected" in statuses:
+    if not verified:
+        if any(rec["status"] == "rejected" for rec in attempts):
             report["outcome"] = "rejected"
-        elif "blocked" in statuses:
+        elif attempts:
             report["outcome"] = "blocked"
-        else:
-            report["outcome"] = "exhausted"
+        return report
+
+    if mode == "evaluate_all":
+        report["outcome"] = "evaluated"
+        return report
+
+    winner = verified[0]
+    if mode == "best_verified":
+        ranked = [rec for rec in verified if rec["score"] is not None]
+        if not ranked:
+            report["outcome"] = "unranked"
+            return report
+        # max keeps the first equal score in deterministic trial order.
+        winner = max(ranked, key=lambda rec: rec["score"])
+        report["selected"] = winner["candidate"]
+
+    report.update(outcome="verified", verified=True, value=winner["value"],
+                  value_type=winner["value_type"], effect_proposal=effect)
     return report

@@ -10,7 +10,7 @@ and a JSON protocol for machine orchestration.
 
 Everything here actually runs: lexer, recursive-descent parser, tree-walking
 interpreter, capability registry, REPL, agent protocol server, a self-hosted
-interpreter written in bruh, and a 242-test suite. No placeholders.
+interpreter written in bruh, and a 256-test suite. No placeholders.
 
 ```
 bruh> let x = 6
@@ -367,6 +367,11 @@ a crashing checker is an `ExperimentError`, never a pass. Outcomes are
 a verified result can produce an effect proposal. It is a host API
 (import `bruh.experiments`), not a CLI command.
 
+By default the first verified candidate wins. Hosts can also collect
+all attempts with `mode="evaluate_all"` or rank verified answers with
+`mode="best_verified"` and a host scorer. See the
+[comparison example and checkpoint contract](docs/experiments/compare.md).
+
 For handoff and replay (queue item 06), `bruh.checkpoints` exports a bounded
 JSON checkpoint at completed attempt boundaries: run id, sha256 revisions of
 the program and fixture (never their content), checker and policy versions,
@@ -406,7 +411,7 @@ bruh/
 tests/
   golden/
     protocol_pairs.json  golden request/response pairs for the agent protocol
-  test_bruh.py      242 tests: lexer, parser, semantics, agentic features, protocol,
+  test_bruh.py      256 tests: lexer, parser, semantics, agentic features, protocol,
                     checkpoints, receipt store, calculator apps, repair driver,
                     thick client, web bridge, self-hosting
   test_web.py       21 tests: web session manager, HTTP bridge, steering worker

@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Handoff and replay infrastructure (queue item 06, part one):
+  `bruh.checkpoints` exports versioned JSON checkpoints (schema 1) from
+  completed `run_experiment` reports - run id, sha256 revisions of program
+  and fixture (content never stored), checker/policy versions, ordered
+  attempts with normalized evidence (timestamps/pids/host stripped),
+  remaining attempt allowance, pending action and next eligible strategies.
+  `validate_checkpoint` treats an imported checkpoint as a claim and returns
+  reasons plus a restart path for stale schema, revisions or versions;
+  `resume_experiment` continues a run in a fresh process without replaying
+  rejected work, spends only the remaining allowance and rechecks a recorded
+  verified result through the current checker before commit.
+  `bruh.store.ReceiptStore` (stdlib sqlite3) saves each write and its receipt
+  in one transaction keyed by run id and effect id: identical repeats return
+  the original receipt, the same id with different content raises
+  `EffectConflict` and writes nothing, and file-backed stores keep receipts
+  across restarts. `run_experiment` gained `conflict_check` (an ambiguous
+  input yields a focused question, outcome `unresolved`, zero attempts),
+  `stop_after` (stage-local early stop within the host-approved limit, so a
+  handoff can leave allowance for the next agent) and the shared
+  `candidate_order` helper. The agent protocol answers `{"cmd": "features"}`
+  with its command inventory and `PROTOCOL_SCHEMA`; golden
+  request/response pairs in `tests/golden/protocol_pairs.json` pin old
+  response shapes.
 - Manifest-driven experiment runner (queue item 05): `bruh.experiments.run_experiment`
   (host API, with `ExperimentError` and `MANIFEST_VERSION`). A versioned
   manifest names candidate functions with predicted assumptions, a

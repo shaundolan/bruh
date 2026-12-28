@@ -1,0 +1,375 @@
+"""Versioned JSON checkpoints for experiment handoff (queue item 06).
+
+A checkpoint is a bounded, host-authored claim about a finished (or
+partially finished) experiment: it records run identity, revisions of the
+program and fixture, checker and policy versions, the ordered completed
+attempts with their evidence, the remaining attempt allowance, the pending
+action and the next eligible strategies. Live interpreter frames,
+credentials and implicit permissions are never part of a checkpoint -
+everything here comes from the already-bounded experiment report.
+
+Trust model: a checkpoint imported from another process is a *claim*.
+``validate_checkpoint`` checks its schema and, when the host supplies the
+current inputs, that program/fixture revisions and checker/policy versions
+still match. ``resume_experiment`` additionally re-runs a recorded verified
+result through the current checker before anything may commit. Stale or
+inconsistent checkpoints are rejected with reasons and a restart path; they
+can never commit.
+
+This module is a host API (``from bruh.checkpoints import ...``), not part
+of the CLI or the agent protocol. Zero third-party dependencies: stdlib
+only (hashlib, json).
+"""
+
+import hashlib
+import json
+
+__all__ = [
+    "CHECKPOINT_VERSION",
+    "revision",
+    "normalize_attempt",
+    "compare_attempts",
+    "make_checkpoint",
+    "validate_checkpoint",
+    "resume_experiment",
+]
+
+#: Schema version of the checkpoint format itself. Bump on any incompatible
+#: change to the fields below; ``validate_checkpoint`` rejects other values.
+CHECKPOINT_VERSION = 1
+
+#: Fields excluded from replay comparisons: volatile, host-environment data
+#: that must never influence whether two runs count as the same observation.
+_VOLATILE_FIELDS = ("timestamp", "pid", "host")
+
+_REQUIRED_KEYS = (
+    "schema", "run_id", "program_revision", "fixture_revision",
+    "checker_version", "policy_version", "manifest", "attempts", "outcome",
+    "verified", "pending_action", "budget",
+)
+
+_PENDING_ACTIONS = ("commit", "continue", "ask_human", "restart")
+
+_RESTART_PATH = (
+    "restart path: rerun the experiment from the beginning; a stale or "
+    "inconsistent checkpoint can never commit")
+
+
+def revision(data):
+    """Stable content hash (sha256 hex digest) of JSON-serializable data.
+
+    Canonical form: sorted keys, compact separators. The same logical value
+    always hashes identically regardless of key order or whitespace.
+    """
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _copy(value):
+    """Independent, JSON-safe copy (also rejects non-serializable data)."""
+    return json.loads(json.dumps(value))
+
+
+def normalize_attempt(rec):
+    """A replay-safe copy of one attempt record.
+
+    Strips volatile fields (timestamps, process ids, host names) so the
+    same observation recorded in two processes compares equal. The copy is
+    fully independent: mutating the original never changes the normalized
+    record and vice versa.
+    """
+    if not isinstance(rec, dict):
+        raise ValueError("attempt records must be JSON objects")
+    copy = _copy(rec)
+    for field in _VOLATILE_FIELDS:
+        copy.pop(field, None)
+    return copy
+
+
+def compare_attempts(recorded, replayed):
+    """Field names on which two attempt records differ after normalization.
+
+    Returns an empty list when the two records are the same observation
+    (order, verdict and value included). Volatile fields are ignored.
+    """
+    a = normalize_attempt(recorded)
+    b = normalize_attempt(replayed)
+
+    def canon(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+    return sorted(key for key in set(a) | set(b)
+                  if canon(a.get(key)) != canon(b.get(key)))
+
+
+def make_checkpoint(run_id, source, fixture, manifest, report,
+                    checker_version=1, policy_version=1):
+    """Export a bounded checkpoint from a completed run_experiment report.
+
+    ``source`` must be the exact program text the experiment ran; the
+    checkpoint stores only its revision hash, never the text or the fixture
+    content - trusted inputs come from the host at resume time. ``report``
+    is the dict returned by ``run_experiment``.
+    """
+    from .experiments import candidate_order
+
+    if not isinstance(run_id, str) or not run_id:
+        raise ValueError("run_id must be a non-empty string")
+    if not isinstance(source, str):
+        raise ValueError("source must be the program text (a string)")
+    if not isinstance(manifest, dict) or not isinstance(report, dict):
+        raise ValueError("manifest and report must be dicts")
+    candidates = manifest.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        raise ValueError("manifest must carry the experiment 'candidates'")
+    limit = manifest.get("attempt_limit", len(candidates))
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("manifest 'attempt_limit' must be an integer >= 1")
+
+    attempts = report.get("attempts", [])
+    tried = [rec.get("candidate") for rec in attempts
+             if isinstance(rec, dict)]
+    next_eligible = [cand["name"] for _, cand in candidate_order(candidates)
+                     if cand.get("name") not in tried]
+    used = report.get("cost", {}).get("attempts_used", len(attempts))
+    outcome = report.get("outcome", "exhausted")
+    pending = {"verified": "commit",
+               "unresolved": "ask_human",
+               "invalid_input": "restart"}.get(outcome, "continue")
+
+    return {
+        "schema": CHECKPOINT_VERSION,
+        "run_id": run_id,
+        "program_revision": revision(source),
+        "fixture_revision": revision(fixture),
+        "checker_version": checker_version,
+        "policy_version": policy_version,
+        "manifest": _copy(manifest),
+        "outcome": outcome,
+        "verified": bool(report.get("verified")),
+        "value": report.get("value"),
+        "problem": report.get("problem"),
+        "pending_action": pending,
+        "attempts": [normalize_attempt(rec) for rec in attempts],
+        "effect_proposal": (_copy(report["effect_proposal"])
+                            if report.get("effect_proposal") else None),
+        "next_eligible": next_eligible,
+        "budget": {
+            "attempt_limit": limit,
+            "attempts_used": used,
+            "attempts_remaining": max(0, limit - used),
+            "budget_used_total": report.get("cost", {}).get(
+                "budget_used_total", 0),
+        },
+    }
+
+
+def validate_checkpoint(checkpoint, source=None, fixture=None,
+                        checker_version=None, policy_version=None):
+    """Reasons why this checkpoint must not be trusted, as a list of strings.
+
+    An empty list means: schema valid, and (for whichever current inputs the
+    host supplied) revisions and versions match. Arguments left as None are
+    not checked - but an imported checkpoint is still only a claim until
+    ``resume_experiment`` rechecks its recorded result.
+    """
+    if not isinstance(checkpoint, dict):
+        return ["checkpoint must be a JSON object"]
+    reasons = []
+    schema = checkpoint.get("schema")
+    if schema != CHECKPOINT_VERSION or isinstance(schema, bool):
+        return [f"unsupported checkpoint schema {schema!r}; "
+                f"expected {CHECKPOINT_VERSION}"]
+    missing = [key for key in _REQUIRED_KEYS if key not in checkpoint]
+    if missing:
+        return ["checkpoint missing required keys: " + ", ".join(missing)]
+
+    if source is not None and checkpoint["program_revision"] != revision(source):
+        reasons.append("program revision mismatch: the source changed since "
+                       "this checkpoint was recorded")
+    if fixture is not None and \
+            checkpoint["fixture_revision"] != revision(fixture):
+        reasons.append("fixture revision mismatch: the fixture changed since "
+                       "this checkpoint was recorded")
+    if checker_version is not None and \
+            checkpoint["checker_version"] != checker_version:
+        reasons.append(f"checker version mismatch: checkpoint records "
+                       f"{checkpoint['checker_version']!r}, host now uses "
+                       f"{checker_version!r}")
+    if policy_version is not None and \
+            checkpoint["policy_version"] != policy_version:
+        reasons.append(f"policy version mismatch: checkpoint records "
+                       f"{checkpoint['policy_version']!r}, host now uses "
+                       f"{policy_version!r}")
+
+    attempts = checkpoint["attempts"]
+    if not isinstance(attempts, list) or \
+            any(not isinstance(a, dict) for a in attempts):
+        reasons.append("attempts must be a list of JSON objects")
+    else:
+        for index, rec in enumerate(attempts):
+            for key in ("candidate", "fn", "status"):
+                if key not in rec:
+                    reasons.append(f"attempt {index}: missing {key!r}")
+
+    budget = checkpoint["budget"]
+    used = None
+    if not isinstance(budget, dict):
+        reasons.append("budget must be a JSON object")
+    else:
+        limit = budget.get("attempt_limit")
+        used = budget.get("attempts_used")
+        remaining = budget.get("attempts_remaining")
+        ints = (limit, used, remaining)
+        if any(isinstance(v, bool) or not isinstance(v, int) for v in ints):
+            reasons.append("budget fields must be integers")
+        elif remaining != max(0, limit - used) or used > limit or used < 0:
+            reasons.append("budget is internally inconsistent: "
+                           "attempts_used/attempts_remaining/attempt_limit "
+                           "disagree")
+        if isinstance(attempts, list) and isinstance(used, int) and \
+                len(attempts) != used:
+            reasons.append("attempt count does not match budget "
+                           "attempts_used")
+
+    if checkpoint.get("pending_action") not in _PENDING_ACTIONS:
+        reasons.append(f"unknown pending action "
+                       f"{checkpoint.get('pending_action')!r}")
+    return reasons
+
+
+def _outcome_from(attempts, verified, default="exhausted"):
+    """Same precedence as run_experiment: verified > rejected > blocked."""
+    if verified:
+        return "verified"
+    statuses = [rec.get("status") for rec in attempts]
+    if "rejected" in statuses:
+        return "rejected"
+    if "blocked" in statuses:
+        return "blocked"
+    return default
+
+
+def resume_experiment(checkpoint, source, fixture, checker,
+                      max_budget=10000, registry=None, input_validator=None,
+                      checker_version=1, policy_version=1):
+    """Continue a recorded experiment in a fresh process.
+
+    The checkpoint is treated as a claim: its schema, the program and
+    fixture revisions and the checker/policy versions must all validate
+    against the current trusted inputs before anything runs. Already-tried
+    candidates are skipped (no replayed rejected work), only the remaining
+    allowance is spent, and a recorded verified result is re-run through the
+    current checker before it may commit. Returns a dict with 'ok',
+    'reasons', 'restart' and 'report'; a stale or inconsistent checkpoint
+    gets reasons plus the restart path and never a report.
+    """
+    from .experiments import (_run_candidate, ExperimentError,
+                              _validate_manifest, candidate_order)
+
+    reasons = validate_checkpoint(checkpoint, source=source, fixture=fixture,
+                                  checker_version=checker_version,
+                                  policy_version=policy_version)
+    if reasons:
+        return {"ok": False, "reasons": reasons,
+                "restart": _RESTART_PATH, "report": None}
+
+    try:
+        candidates, limit, effect = _validate_manifest(checkpoint["manifest"])
+    except ExperimentError as exc:
+        return {"ok": False,
+                "reasons": [f"manifest embedded in the checkpoint is "
+                            f"invalid: {exc}"],
+                "restart": _RESTART_PATH, "report": None}
+    if not callable(checker):
+        raise ExperimentError("checker must be a host callable")
+    if input_validator is not None and not callable(input_validator):
+        raise ExperimentError("input_validator must be a callable or None")
+
+    pending = checkpoint.get("pending_action")
+    if pending in ("ask_human", "restart"):
+        question = checkpoint.get("problem") or "no question recorded"
+        return {"ok": False,
+                "reasons": [f"checkpoint pending action {pending!r} cannot "
+                            f"be resumed automatically: {question}"],
+                "restart": "resolve the open question, then rerun the "
+                           "experiment from the beginning",
+                "report": None}
+
+    by_name = {cand["name"]: cand for cand in candidates}
+    tried = [rec["candidate"] for rec in checkpoint["attempts"]]
+    attempts = [_copy(rec) for rec in checkpoint["attempts"]]
+    budget = checkpoint["budget"]
+    report = {
+        "outcome": checkpoint["outcome"],
+        "verified": False,
+        "value": None,
+        "value_type": None,
+        "problem": None,
+        "attempts": attempts,
+        "effect_proposal": (_copy(checkpoint["effect_proposal"])
+                            if checkpoint.get("effect_proposal") else None),
+        "cost": {"attempts_used": budget["attempts_used"],
+                 "budget_used_total": budget.get("budget_used_total", 0)},
+        "resumed": True,
+        "rechecked": False,
+    }
+
+    if pending == "commit":
+        # Recheck the recorded result before anything may commit. The stored
+        # value is a claim; only a fresh run through the current checker
+        # counts. The recheck attempt is recorded too.
+        verified_names = [rec["candidate"] for rec in attempts
+                          if rec.get("status") == "verified"]
+        if not verified_names or verified_names[-1] not in by_name:
+            return {"ok": False,
+                    "reasons": ["checkpoint claims a verified result but no "
+                                "verified attempt names a manifest candidate"],
+                    "restart": _RESTART_PATH, "report": None}
+        name = verified_names[-1]
+        rec = _run_candidate(source, by_name[name], fixture, checker,
+                             max_budget, None, registry)
+        report["attempts"].append(rec)
+        cost = rec["evidence"]["cost"]
+        if cost:
+            report["cost"]["budget_used_total"] += cost["used"]
+        if rec["status"] != "verified":
+            detail = rec.get("error") or "the checker rejected the result"
+            return {"ok": False,
+                    "reasons": [f"recheck before commit failed for candidate "
+                                f"{name!r}: {detail}"],
+                    "restart": _RESTART_PATH, "report": None}
+        report.update({"outcome": "verified", "verified": True,
+                       "value": rec["value"], "value_type": rec["value_type"],
+                       "effect_proposal": _copy(effect) if effect else None,
+                       "rechecked": True})
+        return {"ok": True, "reasons": [], "restart": None, "report": report}
+
+    # Continue: try untried candidates within the remaining allowance.
+    spent = 0
+    for _, cand in candidate_order(candidates):
+        if spent >= budget["attempts_remaining"]:
+            break
+        if cand["name"] in tried:
+            continue
+        spent += 1
+        rec = _run_candidate(source, cand, fixture, checker,
+                             max_budget, None, registry)
+        report["attempts"].append(rec)
+        cost = rec["evidence"]["cost"]
+        if cost:
+            report["cost"]["budget_used_total"] += cost["used"]
+        if rec["status"] == "verified":
+            report.update({"outcome": "verified", "verified": True,
+                           "value": rec["value"],
+                           "value_type": rec["value_type"],
+                           "effect_proposal": _copy(effect) if effect else None})
+            break
+    report["cost"]["attempts_used"] += spent
+    if not report["verified"]:
+        report["outcome"] = _outcome_from(
+            report["attempts"], False,
+            default=checkpoint["outcome"] if checkpoint["outcome"] !=
+            "verified" else "exhausted")
+    report["rechecked"] = True
+    return {"ok": True, "reasons": [], "restart": None, "report": report}

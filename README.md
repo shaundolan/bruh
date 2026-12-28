@@ -10,7 +10,7 @@ and a JSON protocol for machine orchestration.
 
 Everything here actually runs: lexer, recursive-descent parser, tree-walking
 interpreter, capability registry, REPL, agent protocol server, a self-hosted
-interpreter written in bruh, and a 148-test suite. No placeholders.
+interpreter written in bruh, and a 187-test suite. No placeholders.
 
 ```
 bruh> let x = 6
@@ -343,6 +343,28 @@ a crashing checker is an `ExperimentError`, never a pass. Outcomes are
 a verified result can produce an effect proposal. It is a host API
 (import `bruh.experiments`), not a CLI command.
 
+For handoff and replay (queue item 06), `bruh.checkpoints` exports a bounded
+JSON checkpoint at completed attempt boundaries: run id, sha256 revisions of
+the program and fixture (never their content), checker and policy versions,
+ordered completed attempts with their evidence, the remaining attempt
+allowance, the pending action and the next eligible strategies. An imported
+checkpoint is a claim: `validate_checkpoint` reports reasons plus a restart
+path when schema, revisions or versions are stale, and
+`resume_experiment` continues in a fresh process - already-tried candidates
+are never replayed, only the remaining allowance is spent, and a recorded
+verified result is re-run through the current checker before anything may
+commit. `bruh.store.ReceiptStore` (standard-library sqlite3) keys each write
+and its receipt together by run id and effect id: an identical repeated
+commit returns the original receipt, the same id with different content fails
+with `EffectConflict` and writes nothing, and a file-backed store sees the
+same receipts across process restarts. On the protocol side, the agent mode
+answers a new `{"cmd": "features"}` request with its command inventory and
+schema version; old commands keep their response shapes, pinned by the golden
+request/response pairs in `tests/golden/protocol_pairs.json`. Checkpoints,
+the resume logic and the receipt store are host APIs
+(`from bruh.checkpoints import ...`, `from bruh.store import ReceiptStore`),
+not CLI commands.
+
 ## Project layout
 
 ```
@@ -354,10 +376,15 @@ bruh/
   analysis.py       source-only inspection before anything runs (queue item 03)
   runner.py         structured goal runner with budget and events (queue item 04)
   experiments.py    manifest-driven candidate experiments (queue item 05)
+  checkpoints.py    versioned JSON checkpoints, validation, resume (queue item 06)
+  store.py          host-owned SQLite receipt store, one write = one receipt (06)
   repl.py           CLI: run files / goals, interactive REPL, agent protocol
 tests/
-  test_bruh.py      148 tests: lexer, parser, semantics, agentic features, protocol,
-                    calculator apps, thick client, web bridge, self-hosting
+  golden/
+    protocol_pairs.json  golden request/response pairs for the agent protocol
+  test_bruh.py      187 tests: lexer, parser, semantics, agentic features, protocol,
+                    checkpoints, receipt store, calculator apps, thick client,
+                    web bridge, self-hosting
 examples/
   assistant.bru     agent + intents + capabilities + goals + maps + audit
   helpers.bru       module loaded via use "helpers.bru"

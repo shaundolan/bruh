@@ -1,0 +1,51 @@
+[
+  {
+    "comment": "feature inventory: additive command discovery with schema version",
+    "request": {"cmd": "features"},
+    "response": {
+      "ok": true,
+      "commands": ["audit", "describe", "eval", "features", "goal", "inspect", "new", "run"],
+      "schema": 1
+    }
+  },
+  {
+    "comment": "old commands keep their shapes: eval returns result + output",
+    "request": {"cmd": "eval", "source": "let x = 6"},
+    "response": {"ok": true, "result": "null", "output": []}
+  },
+  {
+    "comment": "state persists within a session; arithmetic evaluates",
+    "request": {"cmd": "eval", "source": "x * 7"},
+    "response": {"ok": true, "result": "42", "output": []}
+  },
+  {
+    "comment": "unknown commands are errors, never crashes or dropped replies",
+    "request": {"cmd": "missing"},
+    "response": {"ok": false, "error": "unknown cmd 'missing'"}
+  },
+  {
+    "comment": "goal without a name is a validation error",
+    "request": {"cmd": "goal"},
+    "response": {"ok": false, "error": "'goal' requires a string 'name'"}
+  },
+  {
+    "comment": "non-string source is rejected before anything runs",
+    "request": {"cmd": "eval", "source": 5},
+    "response": {"ok": false, "error": "'eval' requires a string 'source'"}
+  },
+  {
+    "comment": "new replaces the interpreter with a fresh one",
+    "request": {"cmd": "new"},
+    "response": {"ok": true, "result": "fresh interpreter"}
+  },
+  {
+    "comment": "after new, the earlier binding is gone",
+    "request": {"cmd": "eval", "source": "x"},
+    "error_contains": "undefined variable"
+  },
+  {
+    "comment": "malformed JSON is answered, not fatal",
+    "raw": "not json",
+    "error_contains": "bad JSON"
+  }
+]

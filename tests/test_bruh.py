@@ -1855,5 +1855,526 @@ fn noisy(rows) {
             self.assertIn(hint, r["problem"])
 
 
+
+class TestCheckpoints(unittest.TestCase):
+    """Versioned JSON checkpoints: content-addressed claims (queue item 06)."""
+
+    EXP_SOURCE = TestExperimentRunner.EXP_SOURCE
+    DUP_A = TestExperimentRunner.DUP_A
+    invoice_oracle = staticmethod(TestExperimentRunner.invoice_oracle)
+    invoice_validator = staticmethod(TestExperimentRunner.invoice_validator)
+    cand = staticmethod(TestExperimentRunner.cand)
+
+    def manifest(self, limit=2):
+        return {"version": 1,
+                "candidates": [
+                    self.cand("sum", "sum_rows"),
+                    self.cand("group", "total_by_id")],
+                "attempt_limit": limit,
+                "effect": {"op": "remember"},
+                "goal": "reconcile"}
+
+    def run_stage(self, manifest=None, fixture=None, **kwargs):
+        from bruh.experiments import run_experiment
+        return run_experiment(
+            self.EXP_SOURCE, manifest or self.manifest(),
+            self.DUP_A if fixture is None else fixture,
+            self.invoice_oracle, **kwargs)
+
+    # ---- revision hashing ----
+
+    def test_revision_is_stable_and_content_addressed(self):
+        from bruh.checkpoints import revision
+        a = revision({"b": 2, "a": [1, 2]})
+        b = revision({"a": [1, 2], "b": 2})
+        self.assertEqual(a, b, "key order must not change the revision")
+        self.assertNotEqual(a, revision({"a": [1, 3], "b": 2}))
+        self.assertRegex(a, r"^[0-9a-f]{64}$")
+
+    # ---- make_checkpoint ----
+
+    def test_make_checkpoint_partial_run_pending_continue(self):
+        from bruh.checkpoints import make_checkpoint, validate_checkpoint
+        report = self.run_stage(stop_after=1)
+        cp = make_checkpoint("run-1", self.EXP_SOURCE, self.DUP_A,
+                             self.manifest(), report)
+        self.assertEqual(cp["outcome"], "rejected")
+        self.assertEqual(cp["pending_action"], "continue")
+        self.assertEqual(cp["next_eligible"], ["group"])
+        self.assertEqual(cp["budget"], {"attempt_limit": 2,
+                                        "attempts_used": 1,
+                                        "attempts_remaining": 1,
+                                        "budget_used_total":
+                                        report["cost"]["budget_used_total"]})
+        self.assertEqual(cp["program_revision"],
+                         revision_check(self.EXP_SOURCE))
+        self.assertEqual(validate_checkpoint(
+            cp, self.EXP_SOURCE, self.DUP_A), [])
+
+    def test_make_checkpoint_verified_pending_commit(self):
+        from bruh.checkpoints import make_checkpoint
+        report = self.run_stage()
+        cp = make_checkpoint("run-2", self.EXP_SOURCE, self.DUP_A,
+                             self.manifest(), report)
+        self.assertEqual(cp["outcome"], "verified")
+        self.assertTrue(cp["verified"])
+        self.assertEqual(cp["pending_action"], "commit")
+        self.assertEqual(cp["next_eligible"], [])
+        self.assertEqual(cp["budget"]["attempts_remaining"], 0)
+        self.assertEqual(cp["effect_proposal"], {"op": "remember"})
+
+    def test_make_checkpoint_unresolved_asks_human(self):
+        from bruh.checkpoints import make_checkpoint
+        report = self.run_stage(conflict_check=lambda f: "which A governs?")
+        cp = make_checkpoint("run-3", self.EXP_SOURCE, self.DUP_A,
+                             self.manifest(), report)
+        self.assertEqual(cp["pending_action"], "ask_human")
+        self.assertEqual(cp["problem"], "which A governs?")
+        self.assertEqual(cp["next_eligible"], ["sum", "group"])
+        self.assertEqual(cp["budget"]["attempts_remaining"], 2)
+
+    def test_make_checkpoint_invalid_input_pending_restart(self):
+        from bruh.checkpoints import make_checkpoint
+        report = self.run_stage(fixture=[{"id": "", "cents": 1}],
+                                input_validator=self.invoice_validator)
+        cp = make_checkpoint("run-4", self.EXP_SOURCE,
+                             [{"id": "", "cents": 1}], self.manifest(), report)
+        self.assertEqual(cp["pending_action"], "restart")
+
+    def test_make_checkpoint_rejects_bad_inputs(self):
+        from bruh.checkpoints import make_checkpoint
+        report = self.run_stage()
+        with self.assertRaises(ValueError):
+            make_checkpoint("", self.EXP_SOURCE, self.DUP_A,
+                            self.manifest(), report)
+        with self.assertRaises(ValueError):
+            make_checkpoint("r", self.EXP_SOURCE, self.DUP_A,
+                            {"version": 1, "candidates": []}, report)
+        with self.assertRaises(ValueError):
+            make_checkpoint("r", self.EXP_SOURCE, self.DUP_A,
+                            self.manifest(limit=0), report)
+
+    def test_checkpoint_stores_revisions_not_content(self):
+        from bruh.checkpoints import make_checkpoint, revision
+        report = self.run_stage(stop_after=1)
+        cp = make_checkpoint("run-5", self.EXP_SOURCE, self.DUP_A,
+                             self.manifest(), report)
+        self.assertNotIn(self.EXP_SOURCE, json.dumps(cp))
+        self.assertNotIn("1200", json.dumps(cp["fixture_revision"]))
+        self.assertEqual(cp["program_revision"], revision(self.EXP_SOURCE))
+        self.assertEqual(cp["fixture_revision"], revision(self.DUP_A))
+
+    # ---- normalize / compare ----
+
+    def test_normalize_attempt_strips_volatile_and_copies(self):
+        from bruh.checkpoints import normalize_attempt
+        rec = {"candidate": "sum", "fn": "sum_rows", "status": "rejected",
+               "timestamp": "2026-12-28T00:00:00Z", "pid": 4242,
+               "host": "some-host", "value": 3200,
+               "evidence": {"output": ["printed"], "cost": {"used": 26}}}
+        normalized = normalize_attempt(rec)
+        for field in ("timestamp", "pid", "host"):
+            self.assertNotIn(field, normalized)
+        self.assertEqual(normalized["value"], 3200)
+        rec["value"] = 0
+        rec["evidence"]["cost"]["used"] = 999
+        self.assertEqual(normalized["value"], 3200,
+                         "normalized copy must be independent")
+        self.assertEqual(normalized["evidence"]["cost"]["used"], 26)
+
+    def test_normalize_attempt_rejects_non_objects(self):
+        from bruh.checkpoints import normalize_attempt
+        with self.assertRaises(ValueError):
+            normalize_attempt(["not", "an", "object"])
+
+    def test_compare_attempts_ignores_volatile_and_finds_drift(self):
+        from bruh.checkpoints import compare_attempts
+        a = {"candidate": "sum", "value": 3200, "status": "rejected",
+             "pid": 1, "timestamp": "t1"}
+        b = {"candidate": "sum", "value": 3200, "status": "rejected",
+             "pid": 2, "timestamp": "t2"}
+        self.assertEqual(compare_attempts(a, b), [])
+        b["value"] = 2000
+        self.assertEqual(compare_attempts(a, b), ["value"])
+        b["value"] = 3200
+        b["status"] = "verified"
+        self.assertEqual(compare_attempts(a, b), ["status"])
+
+    # ---- validate_checkpoint ----
+
+    def test_validate_detects_stale_source_and_fixture(self):
+        from bruh.checkpoints import make_checkpoint, validate_checkpoint
+        report = self.run_stage(stop_after=1)
+        cp = make_checkpoint("run-6", self.EXP_SOURCE, self.DUP_A,
+                             self.manifest(), report)
+        reasons = validate_checkpoint(cp, self.EXP_SOURCE + "\n",
+                                      self.DUP_A)
+        self.assertTrue(any("program revision" in r for r in reasons))
+        reasons = validate_checkpoint(cp, self.EXP_SOURCE,
+                                      self.DUP_A + [{"id": "C", "cents": 1}])
+        self.assertTrue(any("fixture revision" in r for r in reasons))
+
+    def test_validate_detects_version_mismatch(self):
+        from bruh.checkpoints import make_checkpoint, validate_checkpoint
+        report = self.run_stage(stop_after=1)
+        cp = make_checkpoint("run-7", self.EXP_SOURCE, self.DUP_A,
+                             self.manifest(), report)
+        reasons = validate_checkpoint(cp, self.EXP_SOURCE, self.DUP_A,
+                                      checker_version=2)
+        self.assertTrue(any("checker version" in r for r in reasons))
+        reasons = validate_checkpoint(cp, self.EXP_SOURCE, self.DUP_A,
+                                      policy_version=2)
+        self.assertTrue(any("policy version" in r for r in reasons))
+
+    def test_validate_rejects_bad_schema_and_missing_keys(self):
+        from bruh.checkpoints import make_checkpoint, validate_checkpoint
+        report = self.run_stage(stop_after=1)
+        cp = make_checkpoint("run-8", self.EXP_SOURCE, self.DUP_A,
+                             self.manifest(), report)
+        self.assertTrue(any("schema" in r for r in
+                            validate_checkpoint(dict(cp, schema=2))))
+        self.assertTrue(any("object" in r for r in
+                            validate_checkpoint("not a checkpoint")))
+        broken = dict(cp)
+        del broken["pending_action"]
+        self.assertTrue(any("pending_action" in r for r in
+                            validate_checkpoint(broken)))
+
+    def test_validate_rejects_tampered_budget(self):
+        from bruh.checkpoints import make_checkpoint, validate_checkpoint
+        report = self.run_stage(stop_after=1)
+        cp = make_checkpoint("run-9", self.EXP_SOURCE, self.DUP_A,
+                             self.manifest(), report)
+        tampered = json.loads(json.dumps(cp))
+        tampered["budget"]["attempts_remaining"] = 99
+        self.assertTrue(any("internally inconsistent" in r for r in
+                            validate_checkpoint(tampered)))
+        tampered = json.loads(json.dumps(cp))
+        tampered["attempts"] = []
+        self.assertTrue(any("attempt count" in r for r in
+                            validate_checkpoint(tampered)))
+
+    def test_validate_rejects_unknown_pending_action(self):
+        from bruh.checkpoints import make_checkpoint, validate_checkpoint
+        report = self.run_stage(stop_after=1)
+        cp = make_checkpoint("run-10", self.EXP_SOURCE, self.DUP_A,
+                             self.manifest(), report)
+        reasons = validate_checkpoint(dict(cp, pending_action="guess"))
+        self.assertTrue(any("pending action" in r for r in reasons))
+
+
+def revision_check(source):
+    from bruh.checkpoints import revision
+    return revision(source)
+
+
+class TestResumeExperiment(unittest.TestCase):
+    """Resume in a fresh process: claims get revalidated, never trusted."""
+
+    EXP_SOURCE = TestExperimentRunner.EXP_SOURCE
+    DUP_A = TestExperimentRunner.DUP_A
+    invoice_oracle = staticmethod(TestExperimentRunner.invoice_oracle)
+    invoice_validator = staticmethod(TestExperimentRunner.invoice_validator)
+    cand = staticmethod(TestExperimentRunner.cand)
+
+    def manifest(self, limit=2):
+        return {"version": 1,
+                "candidates": [
+                    self.cand("sum", "sum_rows"),
+                    self.cand("group", "total_by_id")],
+                "attempt_limit": limit,
+                "effect": {"op": "remember"},
+                "goal": "reconcile"}
+
+    def stage_a(self, manifest=None):
+        from bruh.experiments import run_experiment
+        from bruh.checkpoints import make_checkpoint
+        manifest = manifest or self.manifest()
+        report = run_experiment(self.EXP_SOURCE, manifest, self.DUP_A,
+                                self.invoice_oracle, stop_after=1)
+        return make_checkpoint("handoff-1", self.EXP_SOURCE, self.DUP_A,
+                               manifest, report)
+
+    def resume(self, cp, **kwargs):
+        from bruh.checkpoints import resume_experiment
+        kwargs.setdefault("input_validator", self.invoice_validator)
+        return resume_experiment(cp, self.EXP_SOURCE, self.DUP_A,
+                                 self.invoice_oracle, **kwargs)
+
+    def test_handoff_completes_without_transcript(self):
+        cp = self.stage_a()
+        res = self.resume(cp)
+        self.assertTrue(res["ok"], res["reasons"])
+        report = res["report"]
+        self.assertEqual(report["outcome"], "verified")
+        self.assertTrue(report["verified"])
+        self.assertEqual(report["value"], 2000)
+        self.assertTrue(report["rechecked"])
+        self.assertTrue(report["resumed"])
+        # The rejected sum attempt survives as recorded evidence; the group
+        # candidate runs once. No rejected work is replayed.
+        self.assertEqual([(a["candidate"], a["status"], a["value"])
+                          for a in report["attempts"]],
+                         [("sum", "rejected", 3200),
+                          ("group", "verified", 2000)])
+        self.assertEqual(report["cost"]["attempts_used"], 2)
+        self.assertEqual(report["effect_proposal"], {"op": "remember"})
+
+    def test_recheck_uses_fresh_run_not_stored_value(self):
+        from bruh.experiments import run_experiment
+        from bruh.checkpoints import make_checkpoint
+        manifest = self.manifest()
+        report = run_experiment(self.EXP_SOURCE, manifest, self.DUP_A,
+                                self.invoice_oracle)
+        cp = make_checkpoint("commit-1", self.EXP_SOURCE, self.DUP_A,
+                             manifest, report)
+        cp["value"] = 9999  # tampered claim: the recheck must ignore it
+        res = self.resume(cp)
+        self.assertTrue(res["ok"], res["reasons"])
+        self.assertTrue(res["report"]["rechecked"])
+        self.assertEqual(res["report"]["value"], 2000,
+                         "the fresh checker-approved run decides, not the "
+                         "stored claim")
+
+    def test_recheck_failure_blocks_commit(self):
+        from bruh.experiments import run_experiment
+        from bruh.checkpoints import make_checkpoint, resume_experiment
+        manifest = self.manifest()
+        report = run_experiment(self.EXP_SOURCE, manifest, self.DUP_A,
+                                self.invoice_oracle)
+        cp = make_checkpoint("commit-2", self.EXP_SOURCE, self.DUP_A,
+                             manifest, report)
+        res = resume_experiment(cp, self.EXP_SOURCE, self.DUP_A,
+                                lambda fixture, value: False)
+        self.assertFalse(res["ok"])
+        self.assertIsNone(res["report"])
+        self.assertTrue(any("recheck before commit failed" in r
+                            for r in res["reasons"]), res["reasons"])
+        self.assertIn("restart", res["restart"].lower())
+
+    def test_stale_checkpoint_cannot_resume(self):
+        cp = self.stage_a()
+        cases = [dict(fixture=[{"id": "C", "cents": 1}]),
+                 dict(checker_version=2),
+                 dict(policy_version=2),
+                 dict(source=self.EXP_SOURCE + "\n")]
+        for override in cases:
+            from bruh.checkpoints import resume_experiment
+            kwargs = {"source": self.EXP_SOURCE, "fixture": self.DUP_A}
+            kwargs.update(override)
+            res = resume_experiment(cp, kwargs["source"], kwargs["fixture"],
+                                    self.invoice_oracle,
+                                    checker_version=kwargs.get(
+                                        "checker_version"),
+                                    policy_version=kwargs.get(
+                                        "policy_version"))
+            self.assertFalse(res["ok"], f"{override} should be stale")
+            self.assertIsNone(res["report"])
+            self.assertTrue(res["reasons"])
+            self.assertTrue(res["restart"], "a restart path must be offered")
+
+    def test_zero_remaining_allows_no_new_attempts(self):
+        cp = self.stage_a(self.manifest(limit=1))
+        self.assertEqual(cp["budget"]["attempts_remaining"], 0)
+        res = self.resume(cp)
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(res["report"]["attempts"]), 1)
+        self.assertFalse(res["report"]["verified"])
+        self.assertEqual(res["report"]["outcome"], "rejected")
+
+    def test_ask_human_checkpoint_is_not_resumable(self):
+        cp = self.stage_a()
+        cp.update({"pending_action": "ask_human",
+                   "problem": "which A record governs?",
+                   "outcome": "unresolved"})
+        res = self.resume(cp)
+        self.assertFalse(res["ok"])
+        self.assertIsNone(res["report"])
+        self.assertTrue(any("which A record governs?" in r
+                            for r in res["reasons"]), res["reasons"])
+
+    def test_resume_rejects_non_callable_checker(self):
+        from bruh.checkpoints import resume_experiment
+        from bruh.experiments import ExperimentError
+        cp = self.stage_a()
+        with self.assertRaises(ExperimentError):
+            resume_experiment(cp, self.EXP_SOURCE, self.DUP_A,
+                              "not-callable")
+
+
+class TestConflictAndStopAfter(unittest.TestCase):
+    """Ambiguity gates and stage-local early stop in run_experiment."""
+
+    EXP_SOURCE = TestExperimentRunner.EXP_SOURCE
+    DUP_A = TestExperimentRunner.DUP_A
+    invoice_oracle = staticmethod(TestExperimentRunner.invoice_oracle)
+    invoice_validator = staticmethod(TestExperimentRunner.invoice_validator)
+    cand = staticmethod(TestExperimentRunner.cand)
+
+    def manifest(self, limit=2):
+        return {"version": 1,
+                "candidates": [
+                    self.cand("sum", "sum_rows"),
+                    self.cand("group", "total_by_id")],
+                "attempt_limit": limit,
+                "goal": "reconcile"}
+
+    def run_exp(self, **kwargs):
+        from bruh.experiments import run_experiment
+        return run_experiment(
+            self.EXP_SOURCE, kwargs.pop("manifest", None) or self.manifest(),
+            kwargs.pop("fixture", None) or self.DUP_A, self.invoice_oracle,
+            **kwargs)
+
+    def test_conflict_question_stops_with_zero_attempts(self):
+        r = self.run_exp(conflict_check=lambda f: "which record governs?")
+        self.assertEqual(r["outcome"], "unresolved")
+        self.assertEqual(r["problem"], "which record governs?")
+        self.assertEqual(r["attempts"], [])
+        self.assertEqual(r["cost"]["attempts_used"], 0)
+        self.assertIsNone(r["effect_proposal"])
+
+    def test_no_conflict_lets_the_run_proceed(self):
+        r = self.run_exp(conflict_check=lambda f: None)
+        self.assertEqual(r["outcome"], "verified")
+
+    def test_conflict_check_must_be_callable(self):
+        from bruh.experiments import run_experiment, ExperimentError
+        with self.assertRaises(ExperimentError):
+            run_experiment(self.EXP_SOURCE, self.manifest(), self.DUP_A,
+                           self.invoice_oracle, conflict_check="nope")
+
+    def test_input_validator_runs_before_conflict_check(self):
+        called = []
+
+        def conflict(fixture):
+            called.append(fixture)
+            return "which record governs?"
+
+        r = self.run_exp(fixture=[{"id": 5, "cents": 1}],
+                         input_validator=self.invoice_validator,
+                         conflict_check=conflict)
+        self.assertEqual(r["outcome"], "invalid_input")
+        self.assertEqual(called, [], "invalid input short-circuits first")
+
+    def test_stop_after_halts_within_host_limit(self):
+        r = self.run_exp(manifest=self.manifest(limit=2), stop_after=1)
+        self.assertEqual(r["cost"]["attempts_used"], 1)
+        self.assertEqual([a["candidate"] for a in r["attempts"]], ["sum"])
+        self.assertEqual(r["outcome"], "rejected")
+
+    def test_stop_after_larger_than_limit_is_capped(self):
+        r = self.run_exp(manifest=self.manifest(limit=1), stop_after=5)
+        self.assertEqual(r["cost"]["attempts_used"], 1)
+
+    def test_stop_after_none_runs_the_full_allowance(self):
+        r = self.run_exp(stop_after=None)
+        self.assertEqual(r["outcome"], "verified")
+        self.assertEqual(r["cost"]["attempts_used"], 2)
+
+
+class TestReceiptStore(unittest.TestCase):
+    """One transaction: write + receipt, keyed by (run_id, effect_id)."""
+
+    def setUp(self):
+        from bruh.store import ReceiptStore
+        self.store = ReceiptStore()
+        self.addCleanup(self.store.close)
+
+    def test_commit_returns_receipt(self):
+        receipt = self.store.commit("run-1", "remember", {"verified_total": 2000})
+        self.assertEqual(receipt, {"run_id": "run-1", "effect_id": "remember",
+                                   "payload": {"verified_total": 2000},
+                                   "status": "committed"})
+        self.assertEqual(self.store.get_receipt("run-1", "remember"), receipt)
+
+    def test_identical_repeat_returns_original_receipt(self):
+        first = self.store.commit("run-1", "remember", {"verified_total": 2000})
+        again = self.store.commit("run-1", "remember", {"verified_total": 2000})
+        self.assertEqual(first, again)
+
+    def test_key_order_difference_is_the_identical_request(self):
+        first = self.store.commit("run-1", "remember", {"a": 1, "b": 2})
+        again = self.store.commit("run-1", "remember", {"b": 2, "a": 1})
+        self.assertEqual(first, again)
+
+    def test_same_id_different_content_fails_and_keeps_original(self):
+        from bruh.store import EffectConflict
+        original = self.store.commit("run-1", "remember", {"verified_total": 2000})
+        with self.assertRaises(EffectConflict):
+            self.store.commit("run-1", "remember", {"verified_total": 9999})
+        self.assertEqual(self.store.get_receipt("run-1", "remember"), original)
+
+    def test_distinct_ids_are_independent(self):
+        self.store.commit("run-1", "remember", {"v": 1})
+        self.store.commit("run-2", "remember", {"v": 1})
+        self.store.commit("run-1", "other", {"v": 9999})
+        self.assertEqual(self.store.get_receipt("run-2", "remember")["payload"],
+                         {"v": 1})
+        self.assertEqual(self.store.get_receipt("run-1", "other")["payload"],
+                         {"v": 9999})
+
+    def test_unknown_receipt_is_none(self):
+        self.assertIsNone(self.store.get_receipt("run-x", "nope"))
+
+    def test_empty_ids_are_rejected(self):
+        for bad in ("", None, 5):
+            with self.assertRaises(ValueError):
+                self.store.commit(bad, "remember", {})
+            with self.assertRaises(ValueError):
+                self.store.commit("run-1", bad, {})
+
+    def test_file_backed_store_survives_restart(self):
+        import os
+        import tempfile
+        from bruh.store import ReceiptStore
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: os.remove(os.path.join(tmp, "receipts.db")))
+        path = os.path.join(tmp, "receipts.db")
+        first = ReceiptStore(path)
+        receipt = first.commit("run-9", "effect-1", {"x": 1})
+        first.close()
+        second = ReceiptStore(path)
+        self.addCleanup(second.close)
+        self.assertEqual(second.get_receipt("run-9", "effect-1"), receipt)
+        self.assertEqual(second.commit("run-9", "effect-1", {"x": 1}), receipt)
+
+
+class TestGoldenProtocol(unittest.TestCase):
+    """Golden request/response pairs stay true across refactors."""
+
+    def golden_pairs(self):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "golden", "protocol_pairs.json")
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def test_all_golden_pairs_match(self):
+        pairs = self.golden_pairs()
+        self.assertTrue(pairs)
+        lines = [p["request"] if "request" in p else p["raw"] for p in pairs]
+        replies = TestAgentProtocol._drive(requests=lines)
+        self.assertEqual(len(replies), len(pairs))
+        for pair, reply in zip(pairs, replies):
+            with self.subTest(comment=pair["comment"]):
+                if "response" in pair:
+                    self.assertEqual(reply, pair["response"])
+                else:
+                    self.assertIn(pair["error_contains"],
+                                  reply.get("error", ""),
+                                  f"reply {reply!r}")
+
+    def test_features_command_is_additive(self):
+        replies = TestAgentProtocol._drive(
+            requests=[{"cmd": "features"}, {"cmd": "eval", "source": "1"}])
+        self.assertEqual(replies[0]["schema"], 1)
+        self.assertIn("features", replies[0]["commands"])
+        # Old commands keep their response shapes.
+        self.assertEqual(replies[1], {"ok": True, "result": "1",
+                                      "output": []})
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

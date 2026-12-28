@@ -34,9 +34,20 @@ from .interpreter import BruhError
 from .parser import ParseError, parse
 from .runner import BudgetExhausted, ResultNotSerializable, StructuredRun, _serialize
 
-__all__ = ["ExperimentError", "MANIFEST_VERSION", "run_experiment"]
+__all__ = ["ExperimentError", "MANIFEST_VERSION", "candidate_order",
+           "run_experiment"]
 
 MANIFEST_VERSION = 1
+
+
+def candidate_order(candidates):
+    """Deterministic order: explicit priority ascending, then declaration
+    order. Returns (declaration_index, candidate) pairs. Shared by
+    run_experiment and the checkpoint export so 'next eligible' always
+    means the same thing the runner would try next."""
+    return sorted(enumerate(candidates),
+                  key=lambda pair: (pair[1].get("priority", float("inf")),
+                                    pair[0]))
 
 
 class ExperimentError(Exception):
@@ -173,22 +184,29 @@ def _run_candidate(source, cand, fixture, checker, max_budget, modules, registry
 
 
 def run_experiment(source, manifest, fixture, checker, input_validator=None,
-                   max_budget=10000, modules=None, registry=None):
+                   conflict_check=None, max_budget=10000, modules=None,
+                   registry=None, stop_after=None):
     """Run the experiment described by ``manifest`` against ``fixture``.
 
     ``checker(fixture, value)`` is host-supplied and must return a truthy
     verdict; a checker that raises is an ExperimentError, never a pass.
     ``input_validator(fixture)`` may return a problem string; a truthy
     problem ends the experiment with outcome ``invalid_input`` and zero
-    attempts. ``modules`` maps ``use`` paths to host-supplied module
-    source; anything else is blocked. ``registry`` is the deterministic
-    capability allowlist (default: empty, so remember/clock are denied).
+    attempts. ``conflict_check(fixture)`` may return a question string
+    when the input itself is ambiguous - a truthy question ends the
+    experiment with outcome ``unresolved`` and zero attempts, because no
+    authorized strategy may guess. ``modules`` maps ``use`` paths to
+    host-supplied module source; anything else is blocked. ``registry`` is
+    the deterministic capability allowlist (default: empty, so
+    remember/clock are denied).
     """
     candidates, limit, effect = _validate_manifest(manifest)
     if not callable(checker):
         raise ExperimentError("checker must be a host callable")
     if input_validator is not None and not callable(input_validator):
         raise ExperimentError("input_validator must be a callable or None")
+    if conflict_check is not None and not callable(conflict_check):
+        raise ExperimentError("conflict_check must be a callable or None")
     try:
         json.dumps(fixture)
     except (TypeError, ValueError) as exc:
@@ -225,14 +243,23 @@ def run_experiment(source, manifest, fixture, checker, input_validator=None,
             report["problem"] = str(problem)
             return report
 
+    # Ambiguity check: a genuine conflict gets a focused question and zero
+    # attempts. No authorized strategy may guess which record governs.
+    if conflict_check is not None:
+        question = conflict_check(fixture)
+        if question:
+            report["outcome"] = "unresolved"
+            report["problem"] = str(question)
+            return report
+
     # Deterministic order: explicit priority ascending, then declaration order.
-    ordered = sorted(enumerate(candidates),
-                     key=lambda pair: (pair[1].get("priority", float("inf")),
-                                       pair[0]))
+    ordered = candidate_order(candidates)
 
     tried = 0
     for _, cand in ordered:
         if tried >= limit:
+            break
+        if stop_after is not None and tried >= stop_after:
             break
         tried += 1
         rec = _run_candidate(source, cand, fixture, checker,

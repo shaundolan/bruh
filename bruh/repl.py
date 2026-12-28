@@ -51,6 +51,14 @@ HELP = """  let x = 42                  bind a value
 #: already gives a new session a fresh remember/recall store.
 REGISTRY_FACTORY = default_registry
 
+#: Protocol feature inventory (queue item 06). The agent protocol gains an
+#: additive "features" command so clients can detect available commands
+#: instead of guessing; every older command keeps its response shape. Bump
+#: PROTOCOL_SCHEMA on any incompatible protocol change.
+PROTOCOL_SCHEMA = 1
+AGENT_COMMANDS = ("audit", "describe", "eval", "features", "goal", "inspect",
+                  "new", "run")
+
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
@@ -173,6 +181,7 @@ def agent_mode(interp):
       {"cmd": "audit"}                         -> the audit trail
       {"cmd": "new"}                           -> fresh interpreter (clean capabilities)
       {"cmd": "inspect", "source": "..."}      -> source-only inventory (runs nothing)
+      {"cmd": "features"}                      -> command inventory + schema version
     Responses: {"ok": true, ...} or {"ok": false, "error": "..."}.
 
     Since the reply-dropping fix, 'eval'/'run'/'inspect' require a string
@@ -250,6 +259,11 @@ def _agent_dispatch(cmd, req, interp):
         # A fresh session: fresh interpreter with its own memory store.
         # The host-provided factory keeps any host-applied restrictions.
         return {"result": "fresh interpreter"}, Interpreter(REGISTRY_FACTORY())
+    if cmd == "features":
+        # Additive feature inventory: clients detect available commands
+        # and the protocol schema version. Old commands keep their shapes.
+        return {"commands": list(AGENT_COMMANDS),
+                "schema": PROTOCOL_SCHEMA}, None
     if cmd == "describe":
         return {"result": interp.describe()}, None
     if cmd == "audit":

@@ -4,6 +4,66 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## Item 06a - Handoff checkpoints, resume and receipt store (2026-12-28)
+
+- **Completed:** queue item 06, part one (infrastructure; the flagship
+  `examples/reconcile/` demo is 06b, so roadmap 06 stays unticked). New
+  `bruh/checkpoints.py`: `make_checkpoint` exports schema-1 JSON checkpoints
+  from `run_experiment` reports (run id, sha256 revisions of program and
+  fixture - content never stored - checker/policy versions, ordered attempts
+  with volatile fields stripped, remaining allowance, pending action, next
+  eligible strategies); `validate_checkpoint` treats imports as claims and
+  returns reasons plus a restart path for stale schema/revisions/versions or
+  tampered budgets; `resume_experiment` continues in a fresh process, skips
+  tried candidates, spends only the remaining allowance and re-runs a
+  recorded verified result through the current checker before commit. New
+  `bruh/store.py`: stdlib-sqlite3 `ReceiptStore` keyed by (run_id,
+  effect_id); write and receipt commit in one transaction; identical repeat
+  (canonical JSON compare, so key order is irrelevant) returns the original
+  receipt; same id with different content raises `EffectConflict` with the
+  original intact; file-backed stores survive close/reopen.
+  `run_experiment` gained `conflict_check` (question -> outcome
+  `unresolved`, zero attempts, after `input_validator`) and `stop_after`
+  (stage-local early stop within the host-approved attempt_limit, leaving
+  allowance for the next agent), and now exports `candidate_order`. Agent
+  protocol: new `{"cmd": "features"}` command returning the command
+  inventory + `schema: 1`; old response shapes untouched. Golden
+  request/response pairs added at `tests/golden/protocol_pairs.json` and
+  exercised by `TestGoldenProtocol`.
+- **Files changed:** bruh/checkpoints.py (new), bruh/store.py (new),
+  bruh/experiments.py, bruh/repl.py, tests/golden/protocol_pairs.json (new),
+  tests/test_bruh.py (+39 tests: TestCheckpoints, TestResumeExperiment,
+  TestConflictAndStopAfter, TestReceiptStore, TestGoldenProtocol), README.md,
+  CHANGELOG.md, docs/session-notes.md.
+- **Checks and results:** `python -W default tests\test_bruh.py` -> Ran 187
+  tests, OK, zero warnings. `python -m unittest discover -s tests -p
+  "test_*.py"` -> 187 OK. `python -m bruh.repl run examples\assistant.bru
+  --goal compute` -> Sum 150 + "goal 'compute' completed". `python
+  selfhost\run.py selfhost\demo.bru` -> fib(10) = 55. Protocol probe 1 ->
+  two errors, "null", "42". Probe 2 -> three successes ending "null".
+  Smoke run of the full 06a flow: stage A (stop_after=1) records sum
+  rejected 3200 with limit 2/used 1/remaining 1; resume verifies group 2000
+  without replaying sum, rechecked=True; ReceiptStore repeat commit returns
+  the identical receipt, conflicting content raises EffectConflict with the
+  original intact; stale fixture/policy/checker-version resumes rejected
+  with reasons + restart path and report None; always-false checker blocks
+  commit ("recheck before commit failed"); conflict_check -> unresolved with
+  zero attempts; file-backed store keeps the receipt after close/reopen.
+- **Assumption challenged:** that a checkpoint could carry the program and
+  fixture content. It does not: it stores revision hashes only, so imported
+  checkpoints stay bounded and trusted inputs must come from the host at
+  resume. Also challenged: attempt_limit as the per-stage budget - it is the
+  host-approved total allowance, and the new `stop_after` lets agent A stop
+  early so agent B keeps one attempt (the flagship requires exactly that).
+- **Unresolved issue:** checkpoints, resume and the receipt store are host
+  APIs with no CLI/protocol surface yet; the flagship example (06b) is where
+  they meet two fresh processes and the expected trace document.
+- **Smallest next runnable experiment:** 06b - build `examples/reconcile/`
+  (rows fixture A=1200/B=800/A=1200 plus a 1250 conflict variant,
+  reconcile.bru candidates, host driver with stage-A/stage-B/replay/
+  conflict/stale commands, expected trace) and run it end to end in two
+  fresh processes.
+
 ## Item 05 - Strategies compete under fixed checks (2026-12-28)
 
 - **Completed:** queue item 05. New `bruh/experiments.py` with

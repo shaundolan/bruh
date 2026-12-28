@@ -184,6 +184,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `break_stmt`; the suite is now 16 same / 8 divergent and
   `host_only_features` has 6 entries. Suite: 219 tests (7 new self-hosted
   tests).
+- bruh0 `try`/`fallback` (language proposal section 3, third bruh0 measured
+  increment): contextual `try { } fallback { block | expr }` parsing (a bare
+  `try` stays an ordinary identifier); catching happens through the host's
+  own try inside `exec_stmt`, since every bruh0 function body executes at
+  host level, so no host change was needed; `err` is bound as a string in
+  the fallback scope only and disappears when the fallback exits (the host
+  currently leaks `err` after a try - a pre-existing host bug, recorded as a
+  divergence, not fixed here); `break`/`continue`/`return` pass through the
+  try to the enclosing loop or function in both engines; a failure inside
+  the fallback propagates. Conformance fixture `host_only_try` flips to
+  shared as `try_fallback`; the suite is now 17 same / 7 divergent and
+  `host_only_features` has 5 entries. Suite: 229 tests (10 new self-hosted
+  tests).
 
 ### Fixed
 

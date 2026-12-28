@@ -4,6 +4,48 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## bruh0 try/fallback (2026-12-28)
+
+- **Completed:** bruh0 learned `try`/`fallback` (language proposal section
+  3, the third bruh0 increment), flipping the last recoverable host-only
+  feature into a shared fixture. Contextual parsing (a bare `try` stays an
+  identifier); `err` bound as a string in the fallback scope only and
+  removed on exit; fallback may be a block or an expression; `break`,
+  `continue` and `return` pass through the try; a failure inside the
+  fallback propagates.
+- **Key insight:** no host change was needed. `bru_run` and every bruh0
+  function body execute at host level (run.py calls `bru_run` via the
+  host's `run_source`), so the host's own `try/fallback` inside
+  `exec_stmt` is the catching mechanism for target programs; division by
+  zero raises a host `BruhError`, so it is caught the same way.
+- **Files changed:** `selfhost/bruh0.bru` (header, `parse_stmt` try
+  branch, `exec_stmt` try case); `tests/conformance/fixtures/try_fallback.bru`
+  (new shared fixture) replacing `fixtures/divergent/host_only_try.bru`
+  (deleted); `tests/conformance/manifest.json` (assert-verified flip);
+  `tests/test_bruh.py` (10 new tests); README, CHANGELOG, this note.
+- **Checks:** `tests/test_bruh.py` Ran 229 tests OK; conformance 24/24
+  fixtures pass (17 same, 7 divergent), RESULT green; `tests/test_web.py`
+  Ran 21 tests OK; self-digestion (`bru_run` over bruh0's own source)
+  still returns `done` and the engine still evaluates afterwards - a full
+  second-stage bootstrap is not claimed; both standalone leak greps clean.
+- **Assumption challenged:** the first draft passed only `break`/`continue`
+  through the try and swallowed `return` - the new
+  `test_return_crosses_try` caught it (`'null' != '5'`) before commit.
+  `return` is a signal on bruh0 too, and must pass through as well.
+- **Deliberate divergences (recorded in the manifest note, not fixed):**
+  the host leaks `err` after a try while bruh0 removes it per the proposal
+  (bruh0 follows the spec); the host parser rejects `let try = ...` while
+  bruh0 treats `try` contextually; `err` line numbers in bruh0 refer to
+  bruh0.bru's own lines because the host raises the error. The fixture
+  deliberately does not print `err`, so it stays shared.
+- **Unresolved:** the host `err` leak is a pre-existing host bug worth a
+  separate, joint host+bruh0 scoping pass together with body-scoped loop
+  variables - not this increment.
+- **Next experiment:** bruh0 maps (proposal section 4) - `{"key": expr}`
+  literals and `NAME[expr]` reads with string keys; the brace-vs-block
+  disambiguation is the hard part. This is the last bruh0 language
+  increment before the three-approach measurement study.
+
 ## bruh0 for-in + break/continue (2026-12-28)
 
 - **Completed:** queue item 08, second bruh0 measured increment: for-in

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Hostile-input hardening regressions (queue 09, item 5): probes ran
+  5000-deep nested parens/brackets, unterminated strings, trailing
+  garbage, NUL bytes, 1 MB literals, 20k-statement floods and
+  output-lying programs through `run_goal_structured` before any test
+  was written. Every attack surface already ended in a located
+  diagnostic or a bounded result, so this ships pinning regressions,
+  not new code: parse-phase `recursion_exhausted`, `parse_error` for
+  garbage bytes, a `budget_exhausted` flood cap, unchanged verdicts
+  despite printed "RESULT: VERIFIED" claims, and a host that is still
+  healthy after hostile runs. Regression tests: 7 `TestHostileInputs`.
+
 - Subprocess-isolated goal runs (queue 09, item 4): `bruh/sandbox.py`
   `run_isolated()` executes one goal in a fresh OS process
   (`bruh/worker.py`) with a wall-clock timeout that kills the run, fresh

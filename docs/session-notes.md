@@ -6,6 +6,23 @@ next runnable experiment. New entries are prepended.
 
 ## Queue 09 begins: tamper-evident audit trail (2026-12-28)
 
+- **Completed (item 5, same session):** hostile-input hardening.
+  Probe first, tests second: 5000-deep nested parens/brackets,
+  unterminated strings, trailing garbage, NUL bytes, 1 MB literals,
+  20k-statement floods and output-lying programs were run through
+  `run_goal_structured` — every attack surface already ended in a
+  located diagnostic or a bounded result (parse-phase
+  `recursion_exhausted` with no goal-started event, `parse_error`,
+  `budget_exhausted` flood cap, unchanged verdict despite printed
+  "RESULT: VERIFIED" claims). So item 5 shipped pinning regressions,
+  not new code: 7 `TestHostileInputs` tests (commit 2373bcc);
+  checkpoint/manifest tampering was already covered by
+  `TestCheckpoints`/`TestResumeExperiment`. Suite Ran 274 OK, web
+  21 OK, conformance 24/24. Honest boundary: trust-model
+  malicious-author row stays 🟡 — hardened and pinned, not proven at
+  scale. **Queue 09 complete**: every §5 row now has shipped
+  protection + regression or a documented reason it stays open.
+
 - **Completed (item 4, same session):** OS-level isolation. Decision:
   ship real subprocess isolation rather than a docs-only analysis.
   `bruh/sandbox.py` `run_isolated()` runs one goal in a fresh OS process

@@ -174,7 +174,7 @@ code as of this document:
 | Information-flow control | 🟡 | The trial profile denies persistent-memory capabilities by default and `default_registry` accepts an opt-in `flow_policy` the host checks on every `remember` write (regression-tested); a plain interpreter without a policy still shares one memory until language-level taint tracking ships |
 | Intent verification | 🟡 | The runner now builds a host-side intent report from the audit log only — declared intents, agents and grants beside observed goals and capability calls — and an opt-in `intent_policy` whose rejection fails the run visibly (7 regression tests); intents remain free text, so matching a claim to behavior still needs host-supplied rules |
 | Process/memory isolation | 🟡 | `run_isolated` gives each run its own OS process: memory cannot leak between runs and a hung run is killed against a wall clock (regression-tested). The in-process runner still shares the host's address space, and a process boundary is not a sandbox — real OS isolation (separate user, container) stays open |
-| Malicious-author protection | 🟡 | Early: screening, validation of checkpoints-as-claims, manifest-governed limits — all host-side, none yet hostile-input-tested at scale |
+| Malicious-author protection | 🟡 | Screening, validation of checkpoints-as-claims and manifest-governed limits are all host-side; hostile-input hardening is now regression-pinned end-to-end (deep nesting, garbage bytes, floods, lying output — 7 `TestHostileInputs` tests) — but the surface is not proven at scale, so this stays yellow |
 
 > **The current interpreter should not yet be considered a security
 > sandbox for hostile programs.**

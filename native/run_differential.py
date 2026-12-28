@@ -36,6 +36,10 @@ FIXTURES = [
     os.path.join(ROOT, "tests", "conformance", "fixtures", "error_division_by_zero.bru"),
     os.path.join(ROOT, "tests", "conformance", "fixtures", "error_index_out_of_range.bru"),
     os.path.join(ROOT, "tests", "conformance", "fixtures", "error_str_num_concat.bru"),
+    # Builtin-error fixtures: valid now that error() is ported natively.
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "short_circuit.bru"),
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "try_fallback.bru"),
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "error_builtin.bru"),
     os.path.join(ROOT, "native", "fixtures", "stage2_representation.bru"),
 ]
 

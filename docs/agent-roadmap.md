@@ -348,9 +348,12 @@ through both engines and requires byte-identical output.
   "Error: line N: message", with the differential suite at 16
   fixtures (behavioral, error-path and stage-two rendering),
   all byte-identical.
-- [ ] Port the remaining host builtins (map/filter/reduce/
-  keys/sort/range/error/describe/audit) with the host's arity
-  and error text.
+- [x] Ported map/filter/reduce/keys/sort/range/error to the
+  native engine with host-exact arity text and error messages;
+  the differential suite grew to 19 fixtures (short_circuit,
+  try_fallback and error_builtin join), all byte-identical.
+  describe/audit remain unported: they need interpreter
+  introspection state the native engine does not carry yet.
 - [ ] Bytecode VM (IR-2): instruction inventory, budgets and
   execution snapshots.
 

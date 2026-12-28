@@ -33,9 +33,15 @@
 //     propagate through try.
 //
 // Known limits (recorded, not inherited - spec section 6):
-//   - Builtins: only print/str/len/num are native so far; the host's
-//     map/filter/reduce/keys/sort/range/error/describe/audit builtins
-//     report "unknown function or capability" until ported.
+//   - Builtins: print/str/len/num/error/map/filter/reduce/keys/sort/
+//     range are native with host-exact arity text and error messages.
+//     describe/audit remain unported (they need interpreter
+//     introspection state the native engine does not carry yet) and
+//     report "unknown function or capability".
+//   - range() with step 0: the host's Python range() raises an
+//     uncaught ValueError (traceback, no "Error:" prefix); the native
+//     engine reports a bruh error "range() step cannot be zero"
+//     instead. Documented divergence; no fixture covers it.
 //   - Containers are copied on assignment and argument passing, so
 //     host pass-by-reference aliasing (mutating one list through two
 //     names, or inside a function, and seeing it elsewhere) can
@@ -1517,6 +1523,213 @@ impl Engine {
                         line,
                     )),
                 }
+            }
+            "error" => {
+                if vals.len() != 1 {
+                    return Err(RuntimeError::new(
+                        format!("error() takes 1-1 arguments, got {}", vals.len()),
+                        line,
+                    ));
+                }
+                Err(RuntimeError::new(stringify(&vals[0]), line))
+            }
+            "map" | "filter" | "reduce" => {
+                let (min_args, max_args) = if name == "reduce" { (2, 3) } else { (2, 2) };
+                if !(min_args <= vals.len() && vals.len() <= max_args) {
+                    return Err(RuntimeError::new(
+                        format!(
+                            "{}() takes {}-{} arguments, got {}",
+                            name,
+                            min_args,
+                            max_args,
+                            vals.len()
+                        ),
+                        line,
+                    ));
+                }
+                // Host _check_hof: function first, then list, each
+                // reported with stringify() of the actual value.
+                let fn_val = vals[0].clone();
+                let list_val = vals[1].clone();
+                let f = match &fn_val {
+                    Value::Fn(f) => f.clone(),
+                    other => {
+                        return Err(RuntimeError::new(
+                            format!(
+                                "{}() expects a function as first argument, got {}",
+                                name,
+                                stringify(other)
+                            ),
+                            line,
+                        ))
+                    }
+                };
+                let items = match &list_val {
+                    Value::List(l) => l.clone(),
+                    other => {
+                        return Err(RuntimeError::new(
+                            format!(
+                                "{}() expects a list, got {}",
+                                name,
+                                stringify(other)
+                            ),
+                            line,
+                        ))
+                    }
+                };
+                match name {
+                    "map" => {
+                        let mut out = Vec::new();
+                        for x in items {
+                            out.push(self.call_function(&f, vec![x])?);
+                        }
+                        Ok(Value::List(out))
+                    }
+                    "filter" => {
+                        let mut out = Vec::new();
+                        for x in items {
+                            if truthy(&self.call_function(&f, vec![x.clone()])?) {
+                                out.push(x);
+                            }
+                        }
+                        Ok(Value::List(out))
+                    }
+                    _ => {
+                        // reduce: 3 args means an explicit initial value;
+                        // 2 args on an empty list is an error (host text).
+                        let (mut acc, rest) = if vals.len() == 3 {
+                            (vals[2].clone(), items)
+                        } else if items.is_empty() {
+                            return Err(RuntimeError::new(
+                                "reduce() of empty list with no initial value",
+                                line,
+                            ));
+                        } else {
+                            let mut it = items.into_iter();
+                            (it.next().unwrap(), it.collect::<Vec<_>>())
+                        };
+                        for x in rest {
+                            acc = self.call_function(&f, vec![acc, x])?;
+                        }
+                        Ok(acc)
+                    }
+                }
+            }
+            "keys" => {
+                if vals.len() != 1 {
+                    return Err(RuntimeError::new(
+                        format!("keys() takes 1-1 arguments, got {}", vals.len()),
+                        line,
+                    ));
+                }
+                match &vals[0] {
+                    Value::Map(m) => Ok(Value::List(
+                        m.iter().map(|(k, _)| Value::Str(k.clone())).collect(),
+                    )),
+                    other => Err(RuntimeError::new(
+                        format!("keys() expects a map, got {}", stringify(other)),
+                        line,
+                    )),
+                }
+            }
+            "sort" => {
+                if vals.len() != 1 {
+                    return Err(RuntimeError::new(
+                        format!("sort() takes 1-1 arguments, got {}", vals.len()),
+                        line,
+                    ));
+                }
+                let items = match &vals[0] {
+                    Value::List(l) => l.clone(),
+                    other => {
+                        return Err(RuntimeError::new(
+                            format!("sort() expects a list, got {}", stringify(other)),
+                            line,
+                        ))
+                    }
+                };
+                let all_numbers = !items.is_empty()
+                    && items.iter().all(|x| matches!(x, Value::Int(_) | Value::Float(_)));
+                let all_strings = !items.is_empty()
+                    && items.iter().all(|x| matches!(x, Value::Str(_)));
+                if all_numbers {
+                    // Stable numeric sort across int/float, like Python's
+                    // sorted() on a homogeneous numeric list.
+                    let mut sorted = items;
+                    sorted.sort_by(|a, b| {
+                        as_number(a)
+                            .unwrap()
+                            .partial_cmp(&as_number(b).unwrap())
+                            .unwrap()
+                    });
+                    Ok(Value::List(sorted))
+                } else if all_strings {
+                    let mut sorted = items;
+                    sorted.sort_by(|a, b| match (a, b) {
+                        (Value::Str(x), Value::Str(y)) => x.cmp(y),
+                        _ => std::cmp::Ordering::Equal,
+                    });
+                    Ok(Value::List(sorted))
+                } else if items.is_empty() {
+                    Ok(Value::List(Vec::new()))
+                } else {
+                    Err(RuntimeError::new(
+                        "sort() needs a list of numbers or a list of strings",
+                        line,
+                    ))
+                }
+            }
+            "range" => {
+                if !(1..=3).contains(&vals.len()) {
+                    return Err(RuntimeError::new(
+                        format!("range() takes 1-3 arguments, got {}", vals.len()),
+                        line,
+                    ));
+                }
+                // Host: every argument must be a whole number (booleans
+                // are not numbers here); non-integral floats refused too.
+                let mut nums = Vec::new();
+                for v in &vals {
+                    match v {
+                        Value::Int(i) => nums.push(*i as f64),
+                        Value::Float(f) if f.fract() == 0.0 => nums.push(*f),
+                        _ => {
+                            return Err(RuntimeError::new(
+                                "range() wants whole numbers",
+                                line,
+                            ))
+                        }
+                    }
+                }
+                let (start, stop, step) = match nums.len() {
+                    1 => (0.0, nums[0], 1.0),
+                    2 => (nums[0], nums[1], 1.0),
+                    _ => (nums[0], nums[1], nums[2]),
+                };
+                if step == 0.0 {
+                    // The host's Python range() raises an uncaught
+                    // ValueError here; the native engine reports it as a
+                    // normal bruh error instead (recorded divergence).
+                    return Err(RuntimeError::new(
+                        "range() step cannot be zero",
+                        line,
+                    ));
+                }
+                let mut out = Vec::new();
+                if step > 0.0 {
+                    let mut i = start;
+                    while i < stop {
+                        out.push(Value::Int(i as i64));
+                        i += step;
+                    }
+                } else {
+                    let mut i = start;
+                    while i > stop {
+                        out.push(Value::Int(i as i64));
+                        i += step;
+                    }
+                }
+                Ok(Value::List(out))
             }
             _ => {
                 // Builtins take precedence, then user functions; a

@@ -28,6 +28,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Queue 15 increment 3: the native runtime now carries the
+  core collection builtins. map, filter, reduce, keys, sort,
+  range and error are implemented in `bruh.exe` with the host's
+  arity format, error texts (for example "expects a function as
+  first argument", "reduce() of empty list with no initial
+  value", "sort() needs a list of numbers or a list of
+  strings") and semantics, including reduce's three-argument
+  initial value, insertion-ordered keys() and stable sorting of
+  mixed int/float lists. The differential suite grew to 19
+  fixtures: short_circuit, try_fallback and error_builtin join,
+  all byte-identical. describe/audit stay unported (they need
+  interpreter introspection state), and the range step-zero
+  divergence is documented in the engine header.
 - Queue 15 increment 2: control flow, user functions, and
   host-exact error reporting in the native runtime. `bruh.exe` now
   runs if/else, while, for-in, and break/continue (loop-depth

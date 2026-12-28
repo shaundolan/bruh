@@ -1,0 +1,31 @@
+# Reconcile: total unique invoices in integer cents.
+# Two candidate strategies compete under a fixed, host-owned checker.
+# Neither function may run during inspection (bruh.analysis.inspect_source);
+# execution happens only inside experiment trials with a bounded budget.
+
+fn sum_rows(rows) {
+    let total = 0
+    for r in rows {
+        total = total + r["cents"]
+    }
+    return total
+}
+
+fn total_by_id(rows) {
+    let total = 0
+    for i in range(len(rows)) {
+        let row = rows[i]
+        let prev = false
+        let j = 0
+        while j < i {
+            if rows[j]["id"] == row["id"] {
+                prev = true
+            }
+            j = j + 1
+        }
+        if prev == false {
+            total = total + row["cents"]
+        }
+    }
+    return total
+}

@@ -2635,6 +2635,43 @@ fn total_by_id(rows) {
         c.update(extra)
         return c
 
+    # ---- structured checker verdicts (queue 06b) ----
+
+    def test_structured_negative_verdict_is_a_rejection(self):
+        """A nonempty dict is truthy in Python; a checker that explicitly
+        says no must not be read as a yes."""
+        r = self.run_exp(
+            self.EXP_SOURCE,
+            [self.cand("group by id", "total_by_id")],
+            self.DUP_A,
+            checker=lambda fixture, value: {
+                "verdict": False, "reason": "duplicate rows still differ"})
+        self.assertFalse(r["verified"])
+        self.assertEqual(r["attempts"][0]["status"], "rejected")
+        self.assertFalse(r["attempts"][0]["verdict"])
+
+    def test_structured_positive_verdict_is_verified(self):
+        r = self.run_exp(
+            self.EXP_SOURCE,
+            [self.cand("group by id", "total_by_id")],
+            self.DUP_A,
+            checker=lambda fixture, value: {
+                "verdict": True, "reason": "matches deduped total"})
+        self.assertTrue(r["verified"])
+        self.assertEqual(r["attempts"][0]["status"], "verified")
+        self.assertTrue(r["attempts"][0]["verdict"])
+
+    def test_bare_falsy_checker_still_rejects(self):
+        """Backward compatibility: plain truthy/falsy checkers behave
+        exactly as before."""
+        r = self.run_exp(
+            self.EXP_SOURCE,
+            [self.cand("group by id", "total_by_id")],
+            self.DUP_A,
+            checker=lambda fixture, value: False)
+        self.assertFalse(r["verified"])
+        self.assertEqual(r["attempts"][0]["status"], "rejected")
+
     # ---- happy path and counterexamples ----
 
     def test_first_attempt_gives_useful_counterexample(self):

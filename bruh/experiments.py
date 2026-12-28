@@ -139,6 +139,20 @@ def _screen_inputs(fixture, input_validator=None, conflict_check=None):
     return None, None
 
 
+def _checker_verdict(result):
+    """Normalize a checker's return value to a boolean verdict.
+
+    A mapping that carries an explicit ``verdict`` key is honored as
+    structured: ``{"verdict": False, ...}`` means the checker said no,
+    even though a nonempty dict is truthy in Python. Anything else falls
+    back to plain truthiness, so bare truthy/falsy checkers behave
+    exactly as before.
+    """
+    if isinstance(result, dict) and "verdict" in result:
+        return bool(result["verdict"])
+    return bool(result)
+
+
 def _run_candidate(source, cand, fixture, checker, max_budget, modules, registry):
     """Evaluate one candidate in a fresh interpreter. The checker sees
     the original fixture, never the candidate's copied input."""
@@ -197,7 +211,7 @@ def _run_candidate(source, cand, fixture, checker, max_budget, modules, registry
         raise  # unreachable; keeps structure explicit
     # checker phase: original input, candidate value, host-supplied logic
     try:
-        verdict = bool(checker(fixture, json_value))
+        verdict = _checker_verdict(checker(fixture, json_value))
     except ExperimentError:
         raise
     except Exception as exc:
@@ -217,8 +231,11 @@ def run_experiment(source, manifest, fixture, checker, input_validator=None,
                    registry=None, stop_after=None):
     """Run the experiment described by ``manifest`` against ``fixture``.
 
-    ``checker(fixture, value)`` is host-supplied and must return a truthy
-    verdict; a checker that raises is an ExperimentError, never a pass.
+    ``checker(fixture, value)`` is host-supplied and returns a verdict: a
+    plain truthy/falsy value works as before, and a mapping with an
+    explicit ``verdict`` key is honored as structured, so
+    ``{"verdict": False, ...}`` is a rejection rather than an accidental
+    pass. A checker that raises is an ExperimentError, never a pass.
     ``input_validator(fixture)`` may return a problem string; a truthy
     problem ends the experiment with outcome ``invalid_input`` and zero
     attempts. ``conflict_check(fixture)`` may return a question string

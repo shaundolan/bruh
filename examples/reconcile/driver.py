@@ -27,9 +27,10 @@ Commands (run with PYTHONPATH set to the repository root):
         and after to prove zero live effects).
 
     python examples\\reconcile\\driver.py conflict
-        Use rows_conflict.json (id A with 1200 and 1250). Neither
-        first-wins nor last-wins is authorized, so the host asks which
-        record governs: one focused question, zero attempts, zero writes.
+        Use rows_conflict.json (a duplicate id carrying two different
+        amounts). Neither first-wins nor last-wins is authorized, so the
+        host asks which record governs: one focused question, zero
+        attempts, zero writes.
 
     python examples\\reconcile\\driver.py stale
         Resume the checkpoint against a changed fixture. The checkpoint
@@ -153,6 +154,32 @@ def conflict_question(rows):
     return None
 
 
+def explain_first_attempt(rows, report):
+    """Derive the counterexample explanation from the actual input and
+    the report itself - never from hardcoded prose. The host recomputes
+    the governing total independently, so the explanation cannot drift
+    away from the data the checker saw (a false explanation is itself a
+    finding, not a detail)."""
+    rec = report["attempts"][0]
+    seen = {}
+    for row in rows:
+        seen.setdefault(row["id"], []).append(row["cents"])
+    dups = [(rid, amounts) for rid, amounts in seen.items()
+            if len(amounts) > 1]
+    expected = sum(amounts[0] for amounts in seen.values())
+    if dups:
+        rid, amounts = dups[0]
+        detail = "id %r appears %d times with amounts %s" % (
+            rid, len(amounts), amounts)
+    else:
+        detail = "every id appears exactly once"
+    return ("counterexample saved: candidate %r assumed %r; recomputed "
+            "from the actual input: %s; first-occurrence total is %d, "
+            "candidate reported %r" % (rec["candidate"],
+                                       rec["assumption"], detail,
+                                       expected, rec["value"]))
+
+
 def print_attempts(report, indent="  "):
     for rec in report["attempts"]:
         print("%s- %s [%s] value=%r verdict=%s" % (
@@ -184,11 +211,7 @@ def command_stage_a():
     print("  outcome: %s" % report["outcome"])
     print_attempts(report)
     if report["attempts"]:
-        rec = report["attempts"][0]
-        print("  counterexample saved: candidate %r assumed %r; the "
-              "checker reports two rows with id 'A' and expects 2000, "
-              "not %r" % (rec["candidate"], rec["assumption"],
-                          rec["value"]))
+        print("  " + explain_first_attempt(rows, report))
 
     checkpoint = make_checkpoint(RUN_ID, source, rows, manifest, report)
     with io.open(CHECKPOINT_PATH, "w", encoding="utf-8") as handle:
@@ -212,11 +235,12 @@ def command_stage_b():
     source = load_source()
     rows = load_json(ROWS_PATH)
 
-    # The fixture revision is validated against the checkpoint before
-    # anything runs, so the stage-A conflict ruling still holds for these
-    # exact rows; resume_experiment itself takes only the input contract.
+    # Defense in depth: the checkpoint's revision hashes are validated
+    # first, and the current inputs are also re-screened by the host's
+    # input contract and conflict question before any attempt runs.
     result = resume_experiment(checkpoint, source, rows, invoice_oracle,
-                               input_validator=validate_rows)
+                               input_validator=validate_rows,
+                               conflict_check=conflict_question)
     if not result["ok"]:
         print("stage B: checkpoint rejected")
         for reason in result["reasons"]:
@@ -291,8 +315,7 @@ def command_conflict():
                             input_validator=validate_rows,
                             conflict_check=conflict_question)
     after = store_fingerprint()
-    print("conflict: fixture %s (id A appears with 1200 and 1250 cents)" %
-          os.path.relpath(CONFLICT_PATH, REPO))
+    print("conflict: fixture %s" % os.path.relpath(CONFLICT_PATH, REPO))
     print("  outcome: %s" % report["outcome"])
     print("  question: %s" % report["problem"])
     print("  attempts spent: %d" % len(report["attempts"]))
@@ -313,7 +336,8 @@ def command_stale():
         print("  reason: %s" % reason)
     result = resume_experiment(checkpoint, load_source(), changed_rows,
                                invoice_oracle,
-                               input_validator=validate_rows)
+                               input_validator=validate_rows,
+                               conflict_check=conflict_question)
     print("  resume ok: %s" % result["ok"])
     print("  report: %r (a stale checkpoint never commits)" %
           result["report"])

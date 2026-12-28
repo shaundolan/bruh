@@ -48,7 +48,7 @@ stage A: inspecting examples\reconcile\reconcile.bru (nothing executes)
   top-level actions: 0
   outcome: rejected
   - sum every row [rejected] value=3200 verdict=False
-  counterexample saved: candidate 'sum every row' assumed 'invoice ids are unique, so every row is one invoice'; the checker reports two rows with id 'A' and expects 2000, not 3200
+  counterexample saved: candidate 'sum every row' assumed 'invoice ids are unique, so every row is one invoice'; recomputed from the actual input: id 'A' appears 2 times with amounts [1200, 1200]; first-occurrence total is 2000, candidate reported 3200
   checkpoint written: examples\reconcile\checkpoint.json
   budget: 1 of 2 attempts used, 1 remaining
   pending action: continue
@@ -62,6 +62,12 @@ independent checker rejects it (two rows with id 'A', expects 2000), the
 counterexample is recorded in the checkpoint, and A stops — deliberately,
 with one attempt still in the allowance. The checkpoint stores revision
 hashes of program and fixture, never their content.
+
+The explanation line is *derived from the actual input and report*, not from
+hardcoded prose: the host recomputes the duplicate ids and the governing
+total from the fixture it holds. An explanation must never claim facts the
+data does not support; a correct calculation paired with a stale written
+explanation would be a finding, not a detail.
 
 ### Process 2 — agent B (fresh interpreter, no transcript)
 
@@ -125,7 +131,7 @@ python examples\reconcile\driver.py conflict
 Expected output:
 
 ```text
-conflict: fixture examples\reconcile\rows_conflict.json (id A appears with 1200 and 1250 cents)
+conflict: fixture examples\reconcile\rows_conflict.json
   outcome: unresolved
   question: which record governs? id 'A' appears with 1200 and 1250 cents; neither first-wins nor last-wins is authorized
   attempts spent: 0

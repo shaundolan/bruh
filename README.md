@@ -10,7 +10,7 @@ and a JSON protocol for machine orchestration.
 
 Everything here actually runs: lexer, recursive-descent parser, tree-walking
 interpreter, capability registry, REPL, agent protocol server, a self-hosted
-interpreter written in bruh, and a 134-test suite. No placeholders.
+interpreter written in bruh, and a 148-test suite. No placeholders.
 
 ```
 bruh> let x = 6
@@ -330,6 +330,19 @@ stops the run instead of being swallowed. Honest limitation: the counters
 are charged between bruh operations, so they cannot interrupt an arbitrary
 blocking host callback (for example a capability that blocks in the host).
 
+For hosts that want strategies to compete under fixed checks (queue item 05),
+`bruh.experiments.run_experiment` runs a versioned JSON-shaped manifest:
+candidate functions each with a predicted assumption, a deterministic order
+(explicit priority, then declaration order), an attempt limit and an
+optional proposed effect. Every candidate runs in a fresh interpreter with
+a copied input, `use` disabled unless the host supplies the module source,
+print captured locally and no remember/clock access (the registry is empty
+by default). The host-supplied checker always sees the original input, and
+a crashing checker is an `ExperimentError`, never a pass. Outcomes are
+`invalid_input`, `rejected`, `blocked`, `exhausted` or `verified`, and only
+a verified result can produce an effect proposal. It is a host API
+(import `bruh.experiments`), not a CLI command.
+
 ## Project layout
 
 ```
@@ -338,9 +351,12 @@ bruh/
   parser.py         recursive-descent parser -> tuple AST (line on every node)
   interpreter.py    tree-walking interpreter + capability gate
   capabilities.py   default offline-safe capability registry
+  analysis.py       source-only inspection before anything runs (queue item 03)
+  runner.py         structured goal runner with budget and events (queue item 04)
+  experiments.py    manifest-driven candidate experiments (queue item 05)
   repl.py           CLI: run files / goals, interactive REPL, agent protocol
 tests/
-  test_bruh.py      134 tests: lexer, parser, semantics, agentic features, protocol,
+  test_bruh.py      148 tests: lexer, parser, semantics, agentic features, protocol,
                     calculator apps, thick client, web bridge, self-hosting
 examples/
   assistant.bru     agent + intents + capabilities + goals + maps + audit

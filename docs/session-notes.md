@@ -4,6 +4,62 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## Item 05 - Strategies compete under fixed checks (2026-12-28)
+
+- **Completed:** queue item 05. New `bruh/experiments.py` with
+  `run_experiment(source, manifest, fixture, checker, ...)` plus
+  `ExperimentError` and `MANIFEST_VERSION = 1` (host API, imported as
+  `bruh.experiments`, not exported from `bruh/__init__.py`). Versioned
+  manifest validated before anything runs (candidate names checked
+  against a source-only `inspect_source` inventory); each candidate runs
+  in a fresh `StructuredRun` subclass (`_TrialRun`) with a copied input,
+  `use` blocked unless the host supplies module source (audited
+  `module_denied`/`module_loaded`), empty default registry (remember and
+  clock denied, including top-level capability statements), print
+  captured locally. The checker always receives the original fixture
+  object; a crashing checker raises `ExperimentError`, never a verdict.
+  Outcomes `invalid_input` (zero attempts) / `rejected` / `blocked` /
+  `exhausted` / `verified`; deterministic order by explicit priority then
+  declaration order; stop at first verified; effect proposal only when
+  verified; assumption/evidence/value/verdict/cost recorded separately
+  per attempt.
+- **Files changed:** bruh/experiments.py (new), tests/test_bruh.py
+  (+14 TestExperimentRunner tests including the full invoice matrix),
+  README.md, CHANGELOG.md, docs/agent-roadmap.md, docs/session-notes.md.
+- **Checks and results:** `python -W default tests\test_bruh.py` ->
+  Ran 148 tests OK, zero warnings; `python -m unittest discover -s tests
+  -p "test_*.py"` -> 148 OK; assistant `--goal compute` -> 150 +
+  "goal 'compute' completed"; `python selfhost\run.py selfhost\demo.bru`
+  -> fib(10) = 55; both protocol probes match post-patch expectations
+  (two errors then "null"/"42"; three successes ending "null").
+  Test evidence: sum candidate on the duplicate-A fixture is rejected
+  with value 3200 (counterexample kept), group candidate verifies 2000
+  and only then proposes the remember effect; constant-2000 passes the
+  flagship fixture but is rejected on empty and 500+500 fixtures; the
+  remember side-effect candidate is blocked ("safety gate") with the
+  default registry; two same-function candidates each see a fresh
+  interpreter (values [1, 1], not [1, 2]); checker receives the original
+  fixture object (identity asserted); print evidence captured locally
+  with empty host stdout; matrix: empty=0, reordered=2000, distinct
+  equal=1000, three identical=300, zero=0 verified; missing id,
+  noninteger, boolean, empty-string id and negative amount all give
+  `invalid_input` with zero attempts.
+- **Assumption challenged:** assumed candidates must accept the fixture as
+  a single argument; zero-parameter candidates were blocked by an arity
+  error. Fixed by passing the fixture only when the candidate declares a
+  parameter (still a copied input per candidate).
+- **Unresolved issue:** "a conflicting invoice yields a focused question
+  and zero writes" (item 05 exit wording) is not implemented here - it
+  needs the checkpoint/receipt machinery of item 06, so that checkbox
+  criterion stays with 06. `experiments.py` is host API only; there is no
+  CLI or protocol surface for it yet (intentional for now).
+- **Smallest next runnable experiment:** item 06 - export a bounded JSON
+  checkpoint from the duplicate-A report above (run ID, fixture, ordered
+  attempts with verdicts and cost, remaining budget, next eligible
+  candidate) and reload it in a second `run_experiment`-style call with
+  `attempt_limit` reduced to the remaining allowance, proving a fresh
+  process can continue without a transcript.
+
 ## Item 04 - Observable results and limits (2026-12-28)
 
 - **Completed:** queue item 04. New `bruh/runner.py` with

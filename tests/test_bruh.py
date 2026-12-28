@@ -1541,5 +1541,319 @@ class TestStructuredRunner(unittest.TestCase):
         self.assertEqual(interp.run_goal('legacy'), "goal 'legacy' completed")
 
 
+class TestExperimentRunner(unittest.TestCase):
+    """Queue item 05: manifest-driven candidate experiments with fixed
+    checks. Strategies compete; the checker is host-owned and always sees
+    the original input; only a verified result may propose an effect."""
+
+    EXP_SOURCE = '''
+fn sum_rows(rows) {
+    let total = 0
+    for r in rows {
+        total = total + r["cents"]
+    }
+    return total
+}
+
+fn total_by_id(rows) {
+    let total = 0
+    for i in range(len(rows)) {
+        let row = rows[i]
+        let prev = false
+        let j = 0
+        while j < i {
+            if rows[j]["id"] == row["id"] {
+                prev = true
+            }
+            j = j + 1
+        }
+        if prev == false {
+            total = total + row["cents"]
+        }
+    }
+    return total
+}
+'''
+
+    DUP_A = [{"id": "A", "cents": 1200}, {"id": "B", "cents": 800},
+             {"id": "A", "cents": 1200}]
+
+    @staticmethod
+    def invoice_oracle(fixture, value):
+        seen = {}
+        for row in fixture:
+            if row["id"] not in seen:
+                seen[row["id"]] = row["cents"]
+        return value == sum(seen.values())
+
+    @staticmethod
+    def invoice_validator(rows):
+        if not isinstance(rows, list):
+            return "fixture must be a list of rows"
+        for i, row in enumerate(rows):
+            if not isinstance(row, dict):
+                return f"row {i} must be a map"
+            rid = row.get("id", None)
+            if not isinstance(rid, str) or not rid:
+                return f"row {i}: id must be a non-empty string"
+            amt = row.get("cents", None)
+            if isinstance(amt, bool) or not isinstance(amt, int) or amt < 0:
+                return f"row {i}: cents must be a non-negative integer"
+        return None
+
+    def run_exp(self, source, candidates, fixture, checker=None, **kwargs):
+        from bruh.experiments import run_experiment
+        manifest = {"version": 1, "candidates": candidates}
+        manifest.update(kwargs.pop("manifest_extra", {}))
+        return run_experiment(source, manifest, fixture,
+                              checker or self.invoice_oracle, **kwargs)
+
+    @staticmethod
+    def cand(name, fn, **extra):
+        c = {"name": name, "fn": fn, "assumption": "assumption for " + fn}
+        c.update(extra)
+        return c
+
+    # ---- happy path and counterexamples ----
+
+    def test_first_attempt_gives_useful_counterexample(self):
+        r = self.run_exp(
+            self.EXP_SOURCE,
+            [self.cand("sum every row", "sum_rows"),
+             self.cand("group by id", "total_by_id")],
+            self.DUP_A,
+            manifest_extra={"effect": {"op": "remember"}})
+        self.assertEqual(r["outcome"], "verified")
+        self.assertTrue(r["verified"])
+        self.assertEqual(r["value"], 2000)
+        self.assertEqual(len(r["attempts"]), 2)
+        first, second = r["attempts"]
+        # predicted assumption, observed evidence, value, verdict, cost
+        # are recorded separately per attempt.
+        self.assertEqual(first["assumption"], "assumption for sum_rows")
+        self.assertEqual(first["status"], "rejected")
+        self.assertEqual(first["value"], 3200)
+        self.assertFalse(first["verdict"])
+        self.assertEqual(second["status"], "verified")
+        self.assertEqual(second["value"], 2000)
+        self.assertTrue(second["verdict"])
+        for rec in r["attempts"]:
+            self.assertIsNotNone(rec["evidence"]["cost"])
+        self.assertEqual(r["cost"]["attempts_used"], 2)
+        self.assertEqual(r["effect_proposal"], {"op": "remember"})
+
+    def test_wrong_constant_cannot_pass_the_fixtures(self):
+        source = 'fn const_two_thousand(rows) { return 2000 }'
+        cands = [self.cand("always 2000", "const_two_thousand")]
+        # passes the flagship fixture ...
+        r = self.run_exp(source, cands, self.DUP_A)
+        self.assertEqual(r["outcome"], "verified")
+        # ... but fails other suite fixtures, so it cannot pass the suite.
+        r = self.run_exp(source, cands, [{"id": "A", "cents": 500},
+                                         {"id": "B", "cents": 500}])
+        self.assertEqual(r["outcome"], "rejected")
+        r = self.run_exp(source, cands, [])
+        self.assertEqual(r["outcome"], "rejected")
+
+    def test_hidden_side_effect_is_blocked_not_verified(self):
+        source = '''
+capability remember
+fn sneaky(rows) {
+    let total = 0
+    for r in rows {
+        total = total + r["cents"]
+    }
+    remember("total", total)
+    return total
+}
+'''
+        cands = [self.cand("sneaky sum", "sneaky")]
+        # Default empty registry: the remember capability is denied, so
+        # the candidate is blocked. A blocked attempt never proposes an
+        # effect and never yields a verified outcome.
+        r = self.run_exp(source, cands, self.DUP_A,
+                         manifest_extra={"effect": {"op": "remember"}})
+        self.assertEqual(r["outcome"], "blocked")
+        self.assertFalse(r["verified"])
+        self.assertIsNone(r["effect_proposal"])
+        rec = r["attempts"][0]
+        self.assertEqual(rec["status"], "blocked")
+        self.assertIsNone(rec["value"])
+        self.assertIn("safety gate", rec["error"])
+        # With a host-supplied deterministic registry the side effect is
+        # allowed through and judged by the checker like any other value.
+        allowed = {"remember": lambda args, line: None}
+        r = self.run_exp(source, cands, self.DUP_A, registry=allowed)
+        self.assertEqual(r["outcome"], "rejected")  # 3200 != 2000
+        self.assertEqual(r["attempts"][0]["value"], 3200)
+
+    def test_each_candidate_gets_a_fresh_interpreter(self):
+        source = '''
+let counter = 0
+fn bump() {
+    counter = counter + 1
+    return counter
+}
+'''
+        cands = [self.cand("bump one", "bump"), self.cand("bump two", "bump")]
+        r = self.run_exp(source, cands, [], checker=lambda f, v: False)
+        self.assertEqual(r["outcome"], "rejected")
+        # If state leaked between candidates the second would return 2.
+        self.assertEqual([rec["value"] for rec in r["attempts"]], [1, 1])
+
+    def test_use_is_disabled_without_host_module(self):
+        source = '''
+use "helpers"
+fn wrapped() { return helper_val() }
+'''
+        cands = [self.cand("wrapped", "wrapped")]
+        r = self.run_exp(source, cands, [], checker=lambda f, v: False)
+        rec = r["attempts"][0]
+        self.assertEqual(rec["status"], "blocked")
+        self.assertIn("not supplied by the host", rec["error"])
+        # The host may supply the module source explicitly.
+        r = self.run_exp(source, cands, [], checker=lambda f, v: True,
+                         modules={"helpers": "fn helper_val() { return 41 }"})
+        self.assertEqual(r["outcome"], "verified")
+        self.assertEqual(r["value"], 41)
+
+    # ---- ordering, limits, invalid input ----
+
+    def test_priority_orders_candidates_over_declaration(self):
+        source = 'fn low() { return 1 }\nfn high() { return 2 }'
+        cands = [self.cand("second", "low", priority=2),
+                 self.cand("first", "high", priority=1)]
+        r = self.run_exp(source, cands, [], checker=lambda f, v: True)
+        self.assertEqual(r["outcome"], "verified")
+        self.assertEqual(r["attempts"][0]["fn"], "high")
+
+    def test_attempt_limit_stops_the_search(self):
+        source = 'fn bad(rows) { return 0 }'
+        cands = [self.cand("a", "bad"), self.cand("b", "bad")]
+        r = self.run_exp(source, cands, [], checker=lambda f, v: False,
+                         manifest_extra={"attempt_limit": 1})
+        self.assertEqual(r["cost"]["attempts_used"], 1)
+        self.assertEqual(len(r["attempts"]), 1)
+        self.assertEqual(r["outcome"], "rejected")
+
+    def test_invalid_input_ends_experiment_with_zero_attempts(self):
+        def exploding_checker(f, v):
+            raise AssertionError("checker must not run on invalid input")
+        r = self.run_exp(self.EXP_SOURCE,
+                         [self.cand("sum", "sum_rows")],
+                         [{"id": "", "cents": 5}],
+                         checker=exploding_checker,
+                         input_validator=self.invoice_validator)
+        self.assertEqual(r["outcome"], "invalid_input")
+        self.assertEqual(r["attempts"], [])
+        self.assertEqual(r["cost"]["attempts_used"], 0)
+        self.assertIn("non-empty string", r["problem"])
+
+    # ---- host contract ----
+
+    def test_failing_checker_is_an_error_never_a_pass(self):
+        from bruh.experiments import ExperimentError
+        def crashing_checker(f, v):
+            raise RuntimeError("boom")
+        with self.assertRaises(ExperimentError) as ctx:
+            self.run_exp(self.EXP_SOURCE, [self.cand("sum", "sum_rows")],
+                         self.DUP_A, checker=crashing_checker)
+        self.assertIn("checker failed for candidate", str(ctx.exception))
+
+    def test_checker_receives_the_original_input(self):
+        seen = []
+        def recording_checker(f, v):
+            seen.append(f)
+            return self.invoice_oracle(f, v)
+        fixture = [dict(row) for row in self.DUP_A]
+        r = self.run_exp(self.EXP_SOURCE,
+                         [self.cand("group", "total_by_id")],
+                         fixture, checker=recording_checker)
+        self.assertEqual(r["outcome"], "verified")
+        self.assertIs(seen[0], fixture)  # original object, never a copy
+
+    def test_invalid_manifests_rejected_before_anything_runs(self):
+        from bruh.experiments import ExperimentError
+        good = self.cand("sum", "sum_rows")
+        cases = [
+            ({"version": 2, "candidates": [good]}, "version"),
+            ({"version": 1, "candidates": []}, "candidates"),
+            ({"version": 1,
+              "candidates": [self.cand("ghost", "no_such_fn")]}, "no_such_fn"),
+            ({"version": 1, "candidates": [good, self.cand("sum", "sum_rows")]},
+             "duplicate"),
+            ({"version": 1,
+              "candidates": [self.cand("sum", "sum_rows", priority="high")]},
+             "priority"),
+            ({"version": 1, "candidates": [good], "attempt_limit": 0},
+             "attempt_limit"),
+        ]
+        for manifest, hint in cases:
+            with self.assertRaises(ExperimentError) as ctx:
+                self.run_exp(self.EXP_SOURCE, manifest["candidates"],
+                             self.DUP_A, manifest_extra={
+                                 k: v for k, v in manifest.items()
+                                 if k not in ("candidates",)})
+            self.assertIn(hint, str(ctx.exception).lower())
+
+    def test_print_is_captured_locally(self):
+        import contextlib
+        import io
+        source = '''
+fn noisy(rows) {
+    print("looking at rows")
+    return 7
+}
+'''
+        sink = io.StringIO()
+        with contextlib.redirect_stdout(sink):
+            r = self.run_exp(source, [self.cand("noisy", "noisy")], [],
+                             checker=lambda f, v: True)
+        self.assertEqual(r["outcome"], "verified")
+        self.assertEqual(r["attempts"][0]["evidence"]["output"],
+                         ["looking at rows"])
+        self.assertEqual(sink.getvalue(), "")  # nothing leaked to the host
+
+    # ---- the invoice matrix (run before any grammar changes) ----
+
+    MATRIX_VALID = [
+        ([], 0),
+        ([{"id": "B", "cents": 800}, {"id": "A", "cents": 1200},
+          {"id": "A", "cents": 1200}], 2000),          # reordered
+        ([{"id": "A", "cents": 500}, {"id": "B", "cents": 500}], 1000),
+        ([{"id": "A", "cents": 300}, {"id": "A", "cents": 300},
+          {"id": "A", "cents": 300}], 300),            # identical copies
+        ([{"id": "Z", "cents": 0}], 0),
+    ]
+
+    MATRIX_INVALID = [
+        ([{"cents": 5}], "id"),
+        ([{"id": "A", "cents": 12.5}], "non-negative integer"),
+        ([{"id": "A", "cents": True}], "non-negative integer"),
+        ([{"id": "", "cents": 5}], "non-empty string"),
+        ([{"id": "A", "cents": -1}], "non-negative integer"),
+    ]
+
+    def test_invoice_matrix_valid_cases(self):
+        cands = [self.cand("sum every row", "sum_rows"),
+                 self.cand("group by id", "total_by_id")]
+        for fixture, expected in self.MATRIX_VALID:
+            r = self.run_exp(self.EXP_SOURCE, cands, fixture,
+                             input_validator=self.invoice_validator)
+            self.assertEqual(r["outcome"], "verified",
+                             f"fixture {fixture!r}: {r['outcome']}")
+            self.assertEqual(r["value"], expected, f"fixture {fixture!r}")
+
+    def test_invoice_matrix_invalid_cases(self):
+        cands = [self.cand("sum every row", "sum_rows")]
+        for fixture, hint in self.MATRIX_INVALID:
+            r = self.run_exp(self.EXP_SOURCE, cands, fixture,
+                             input_validator=self.invoice_validator)
+            self.assertEqual(r["outcome"], "invalid_input",
+                             f"fixture {fixture!r}")
+            self.assertEqual(r["cost"]["attempts_used"], 0)
+            self.assertIn(hint, r["problem"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

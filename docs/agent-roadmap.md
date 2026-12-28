@@ -122,10 +122,10 @@ In this sketch, require is a hard input check. An assumption is a testable predi
 
 ### 05 • Let strategies compete under fixed checks
 
-- [ ] Build a small experimental runner in bruh/experiments.py. Read a versioned manifest naming input fixtures, candidate functions, assumptions, independent checker, candidate order, attempt limit and optional proposed effect. Validate names and types before starting. The host supplies the allowed checker and maximum budget.
-- [ ] Run each candidate in a fresh interpreter with copied inputs. Use a minimal registry of deterministic operations. Disable use in the trial profile unless a module is supplied by the host. Capture print locally. Disallow remember and clock access during evaluation, including from nested calls and top-level initialization.
-- [ ] Keep the original input for the checker. Record predicted assumption, observed evidence, candidate value, check verdict and cost separately. Define deterministic ordering by explicit priority then declaration order. Stop at the first verified result or when eligible strategies run out.
-- [ ] Distinguish invalid input, rejected candidate, blocked goal, exhausted allowance and verified result. Only verified results can produce an effect proposal. A failing checker is an error, never a pass. Run the entire invoice matrix before adding grammar.
+- [x] Build a small experimental runner in bruh/experiments.py. Read a versioned manifest naming input fixtures, candidate functions, assumptions, independent checker, candidate order, attempt limit and optional proposed effect. Validate names and types before starting. The host supplies the allowed checker and maximum budget.
+- [x] Run each candidate in a fresh interpreter with copied inputs. Use a minimal registry of deterministic operations. Disable use in the trial profile unless a module is supplied by the host. Capture print locally. Disallow remember and clock access during evaluation, including from nested calls and top-level initialization.
+- [x] Keep the original input for the checker. Record predicted assumption, observed evidence, candidate value, check verdict and cost separately. Define deterministic ordering by explicit priority then declaration order. Stop at the first verified result or when eligible strategies run out.
+- [x] Distinguish invalid input, rejected candidate, blocked goal, exhausted allowance and verified result. Only verified results can produce an effect proposal. A failing checker is an error, never a pass. Run the entire invoice matrix before adding grammar.
 
 **Exit**: the first attempt gives a useful counterexample. A wrong constant, hidden side effect or modified check cannot pass the fixture suite. A conflicting invoice yields a focused question and zero writes.
 

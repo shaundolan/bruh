@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Manifest-driven experiment runner (queue item 05): `bruh.experiments.run_experiment`
+  (host API, with `ExperimentError` and `MANIFEST_VERSION`). A versioned
+  manifest names candidate functions with predicted assumptions, a
+  deterministic order (explicit priority, then declaration order), an
+  attempt limit and an optional proposed effect. Candidate names and
+  manifest types are validated against a source-only inventory before
+  anything runs. Each candidate executes in a fresh interpreter with a
+  copied input, `use` disabled unless the host supplies the module source,
+  print captured locally, and remember/clock denied by default. The
+  host-supplied checker always sees the original input; a crashing
+  checker raises `ExperimentError`, never a pass. Outcomes: `invalid_input`
+  (zero attempts), `rejected`, `blocked`, `exhausted`, `verified`; only a
+  verified result yields an effect proposal. Assumption, evidence, value,
+  verdict and cost are recorded separately per attempt. The full invoice
+  matrix (empty, reordered, distinct equal amounts, identical copies, zero,
+  plus invalid id/amount cases) runs against the candidates before any
+  grammar change, and a constant-2000 candidate is shown to fail fixtures
+  where 2000 is wrong.
 - Structured goal runner (queue item 04): `bruh.runner.run_goal_structured`
   - exported from `bruh/__init__.py` - runs one goal and returns a typed
   JSON-serializable value (`null` distinct from `"null"`, functions rejected

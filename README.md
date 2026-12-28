@@ -269,8 +269,9 @@ Supported subset (v0): `let`/assignment, `fn` with recursion (each call gets
 a private frame via variable-table snapshot/restore), `if/else`, `while`,
 `return`, lists, indexing, arithmetic incl. `%`, comparisons, `and`/`or`
 (short-circuit), strings with escapes, `#` comments, and the builtins
-`print/len/str/num/error`. Errors are raised cleanly and surfaced by
-`bru_run` as `Error: ...` output lines.
+`print/len/str/num/error`. Truthiness matches the host rule: `null`, `0`,
+`""` and `[]` are falsy (docs/language-proposal.md section 5). Errors are
+raised cleanly and surfaced by `bru_run` as `Error: ...` output lines.
 
 Honest v0 limits: no `for`, `break`/`continue`, maps, `try/fallback`, or
 closures in the target language; functions must be defined before first

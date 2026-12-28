@@ -4,6 +4,32 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## bruh0 truthiness alignment (2026-12-28)
+
+- **Completed:** queue item 08, part 5 -- first bruh0 measured increment:
+  empty-list truthiness alignment (language proposal section 5, commit
+  ae77a9c). `is_truthy` in `selfhost/bruh0.bru` now falsifies `[]` in
+  addition to `null`, `0` and `""`, matching the host `truthy()` rule.
+- **Files changed:** `selfhost/bruh0.bru` (three-line guard + comment);
+  `tests/conformance/manifest.json` + fixture move
+  (truthiness_empty_list divergent -> shared; the empty-list bullet left
+  `host_only_features`).
+- **Checks:** probe before and after (empty list truthy -> falsy;
+  nonempty lists stay truthy; `[] == []` true, `0`/`""` not equal to `[]`);
+  conformance 24/24 (14 same, 10 divergent) RESULT green; 212 host tests
+  OK. Bootstrap evidence: `bru_run(bruh0's own source)` returns `done`
+  and a follow-up `bru_run` still prints `7`.
+- **Assumption challenged:** a full second-stage bootstrap (a stage-one
+  interpreter executing arbitrary programs) is NOT demonstrated; the
+  roadmap only requires it before claiming bruh0 runs itself, which is
+  still not claimed.
+- **Unresolved issue:** bruh0 still diverges on for/break and
+  try/fallback (tracked in the manifest, proposals sections 2 and 3).
+- **Smallest next runnable experiment:** proposal section 2 -- bruh0
+  `for-in` with `break`/`continue` as contextual keywords; the
+  host_only_for_loop and host_only_break fixtures flip with a
+  parse_stmt/exec_stmt change and a loop-variable scoping decision.
+
 ## Language proposal + host index assignment (2026-12-28)
 
 - **Completed:** queue item 08, part 4 -- the small language proposal

@@ -161,6 +161,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   indexed targets. Conformance fixture `list_index_assign` flips from
   bruh0-only divergence to shared (both engines print `[1, 9, 3]`), so
   `bruh0_only_features` in the manifest is now empty. Suite: 212 tests.
+- bruh0 truthiness alignment (language proposal section 5, first bruh0
+  measured increment): `is_truthy` in `selfhost/bruh0.bru` falsifies `[]`
+  in addition to `null`, `0` and `""`, matching the host `truthy()` rule;
+  empty maps remain unreachable on bruh0 (no map literals yet). The
+  conformance fixture `truthiness_empty_list` flips from divergence to
+  shared (both engines print `empty list: falsy`); the suite is now
+  14 same / 10 divergent. Bootstrap evidence: `bru_run` over bruh0's own
+  source returns `done` and the engine still evaluates programs after;
+  a full second-stage bootstrap is not claimed.
 
 ### Fixed
 

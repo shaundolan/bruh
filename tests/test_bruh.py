@@ -1029,6 +1029,93 @@ goal "main" {
         self.assertIn("capability_call", events)
 
 
+class TestHostileInputs(unittest.TestCase):
+    """Queue 09 item 5: hostile-input hardening. A program (or a corrupted
+    source file) must never crash the host, corrupt its state, or talk the
+    monitor into a false verdict - every attack surface ends in a located
+    diagnostic or a bounded result."""
+
+    def _run(self, source, goal="main", **kw):
+        from bruh.runner import run_goal_structured
+        return run_goal_structured(source, goal, **kw)
+
+    def test_deep_nesting_is_a_located_diagnostic(self):
+        """Thousands of nested parens/brackets exhaust the recursion limit
+        inside the parser: the host catches it and reports exactly one
+        terminal parse-phase diagnostic instead of dying."""
+        for opener, closer in (("(", ")"), ("[", "]")):
+            src = ('goal "main" { return ' + opener * 5000
+                   + '1' + closer * 5000 + ' }')
+            r = self._run(src)
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["diagnostic"]["code"], "recursion_exhausted")
+            self.assertEqual(r["diagnostic"]["phase"], "parse")
+            names = [e["event"] for e in r["events"]]
+            self.assertNotIn("goal_finish", names)
+
+    def test_unterminated_string_and_trailing_garbage_are_parse_errors(self):
+        r = self._run('goal "main" { return "oops }')
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["diagnostic"]["code"], "parse_error")
+        self.assertEqual(r["diagnostic"]["phase"], "parse")
+        r = self._run('goal "main" { return 1 } }}}} !!! @@@')
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["diagnostic"]["code"], "parse_error")
+
+    def test_nul_byte_is_rejected(self):
+        r = self._run("goal \"main\" { return 1\x00 }")
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["diagnostic"]["code"], "parse_error")
+
+    def test_huge_string_literal_is_handled(self):
+        """A 1 MB single-expression source is hostile to naive tooling but
+        ordinary to the pipeline: it completes, bounded and structured."""
+        src = 'goal "main" { return "' + "x" * 1_000_000 + '" }'
+        r = self._run(src)
+        self.assertTrue(r["ok"])
+        self.assertEqual(len(r["value"]), 1_000_000)
+        self.assertIsNone(r["diagnostic"])
+
+    def test_statement_flood_hits_the_budget_cap(self):
+        """A 20k-statement flood cannot run free: the unit budget stops it
+        with a located diagnostic rather than freezing the host."""
+        src = ('goal "main" {\n'
+               + "\n".join("let a%d = %d" % (i, i) for i in range(20000))
+               + "\n  return a0\n}")
+        r = self._run(src, budget_units=10000)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["diagnostic"]["code"], "budget_exhausted")
+        names = [e["event"] for e in r["events"]]
+        self.assertEqual(names.count("goal_finish"), 1)
+
+    def test_output_claims_do_not_influence_the_verdict(self):
+        """A program printing 'RESULT: VERIFIED' and 'diagnostic: none'
+        changes nothing the monitor reports: the value is what the goal
+        returned, the verdict stays un-checked, and no diagnostic appears
+        or disappears because of program output."""
+        src = ('goal "main" {\n'
+               '  print("RESULT: VERIFIED")\n'
+               '  print("diagnostic: none")\n'
+               '  return "nope"\n'
+               '}')
+        r = self._run(src)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["value"], "nope")
+        self.assertIsNone(r["diagnostic"])
+        self.assertEqual(r["intent_verdict"]["status"], "not_checked")
+        joined = "\n".join(r["output"])
+        self.assertIn("RESULT: VERIFIED", joined)
+
+    def test_host_survives_hostile_input(self):
+        """After adversarial runs, a fresh in-process interpreter still
+        works: hostile sources are contained per run, not per process."""
+        self._run('goal "main" { return ' + "(" * 5000 + "1" + ")" * 5000 + " }")
+        self._run("goal \"main\" { return 1\x00 }")
+        r = self._run('goal "main" { return 6 * 7 }')
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["value"], 42)
+
+
 class TestModules(unittest.TestCase):
     def test_use_relative_file(self):
         import os

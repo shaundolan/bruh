@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Intent report (queue 09, item 3): `bruh/intent_report.py` builds a
+  host-side report pairing a program's declared intents, agents and
+  granted capabilities with the actions the monitor observed in the audit
+  log (goals run, capability calls, denials) - never with program output,
+  so a program printing "intent verified" changes nothing. The report
+  lists `unused_grants` and `ungranted_calls`, the latter's emptiness
+  being regression-tested evidence the capability gate held.
+  `run_goal_structured` gained an opt-in `intent_policy(report)` hook:
+  returning None accepts, anything else rejects, and a rejection sets
+  `ok=False` with an `intent_rejected` diagnostic so a host that only
+  inspects `ok` can never silently forgive; a policy that raises fails
+  the run as `intent_policy_error` instead of acceptance. Honest
+  boundary: intents are free text, so claim-to-behavior matching still
+  needs host-supplied rules (trust-model §5 stays yellow). Regression
+  tests: 7 `TestIntentVerification` tests.
+
 - Opt-in flow policy for persistent memory (queue 09, item 2):
   `default_registry(store=..., flow_policy=callable)` gained a host-side
   checkpoint the interpreter consults on every `remember` write; if the

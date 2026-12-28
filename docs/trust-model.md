@@ -172,7 +172,7 @@ code as of this document:
 | Budgets and attempt limits | 🟡 | Manifest governs; budget/manifest contradictions rejected; but statement-counting cannot interrupt a blocking host callback |
 | Protected audit trail | ✅ | `audit()` hands out deep copies; the monitor mirrors events to `bruh/auditlog.py`, a hash-chained trail `verify_trail` re-checks end to end (regression-tested; pairs with the receipt store as external commitment) |
 | Information-flow control | 🟡 | The trial profile denies persistent-memory capabilities by default and `default_registry` accepts an opt-in `flow_policy` the host checks on every `remember` write (regression-tested); a plain interpreter without a policy still shares one memory until language-level taint tracking ships |
-| Intent verification | ❌ | Intent is recorded, never checked against behavior |
+| Intent verification | 🟡 | The runner now builds a host-side intent report from the audit log only — declared intents, agents and grants beside observed goals and capability calls — and an opt-in `intent_policy` whose rejection fails the run visibly (7 regression tests); intents remain free text, so matching a claim to behavior still needs host-supplied rules |
 | Process/memory isolation | ❌ | One Python process runs everything; a hostile program shares the host's address space |
 | Malicious-author protection | 🟡 | Early: screening, validation of checkpoints-as-claims, manifest-governed limits — all host-side, none yet hostile-input-tested at scale |
 

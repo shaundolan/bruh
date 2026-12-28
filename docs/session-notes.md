@@ -6,6 +6,21 @@ next runnable experiment. New entries are prepended.
 
 ## Queue 09 begins: tamper-evident audit trail (2026-12-28)
 
+- **Completed (item 3, same session):** intent verification. Probe
+  confirmed the gap: a program declaring an intent and then printing
+  "intent verified: everything matches" reached nothing — the runner
+  result carried no intents and no verdict field. Shipped:
+  `bruh/intent_report.py` pairs declared intents/agents/grants with
+  audit-log observations only (never program output), with
+  `unused_grants` and `ungranted_calls` as visible evidence;
+  `run_goal_structured` takes an opt-in `intent_policy`, whose
+  rejection sets `ok=False` with an `intent_rejected` diagnostic (no
+  silent forgiveness for hosts that only inspect `ok`) and whose crash
+  fails as `intent_policy_error` (commit 204bb3f). 7 regression tests
+  (`TestIntentVerification`); suite Ran 262 OK, web 21 OK, conformance
+  24/24. Honest boundary: intents are free text; claim-to-behavior
+  matching needs host-supplied rules, so trust-model §5 stays 🟡.
+
 - **Completed (item 2 follow-up, same session):** information-flow
   control. Probe results: (A) a plain interpreter with both `recall` and
   `remember` routed recalled data into a new remembered write with no

@@ -354,8 +354,10 @@ through both engines and requires byte-identical output.
   try_fallback and error_builtin join), all byte-identical.
   describe/audit remain unported: they need interpreter
   introspection state the native engine does not carry yet.
-- [ ] Bytecode VM (IR-2): instruction inventory, budgets and
-  execution snapshots.
+- [x] Bytecode VM (IR-2): instruction inventory and VM-enforced
+  budgets done behind `--vm`/`--budget`, differential suite now
+  three-way (oracle/AST/VM), 19/19 byte-identical. Execution
+  snapshots (IR-3) land in the next increment.
 
 **Exit**: `bruh.exe` executes the conformance subset
 byte-identically with no Python in the chain, then carries

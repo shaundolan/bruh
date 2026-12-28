@@ -28,6 +28,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Queue 15 increment 4: bytecode VM tier (IR-2) behind --vm.
+  `bruh.exe` now compiles programs to a stack-machine instruction
+  list and executes it in a bytecode VM with the same shared
+  semantics core as the AST engine (builtins and operators were
+  extracted so both tiers cannot drift). `--budget N` enforces a
+  VM execution budget checked on every instruction; this is
+  native-only and intentionally diverges from the oracle by
+  erroring. Documented encoding deviations: one dynamically-typed
+  IndexGet instruction instead of the spec's typed list/map split
+  (the spec leaves the encoding to queue 15; error text stays
+  host-exact), and the reserved Tick/CheckCapability instructions
+  are never emitted - the dispatcher-level budget check is strictly
+  stronger. The differential harness now runs every fixture three
+  ways (Python oracle, native AST, native VM): 19/19
+  byte-identical. Execution snapshots (IR-3) land next increment.
 - Queue 15 increment 3: the native runtime now carries the
   core collection builtins. map, filter, reduce, keys, sort,
   range and error are implemented in `bruh.exe` with the host's

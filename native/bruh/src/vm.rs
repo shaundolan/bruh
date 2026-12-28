@@ -1,0 +1,950 @@
+// ---------------------------------------------------------------------------
+// Bytecode VM (queue 15, IR-2) — docs/native-spec.md section 3.
+//
+// A stack machine over the same tagged values (VR-1) as the AST engine.
+// Operator and builtin semantics are NOT reimplemented here: every
+// operator routes through the shared binary_op/unary_op free functions and
+// every builtin through the single call_builtin implementation in main.rs,
+// so the two execution tiers cannot drift and error text is byte-identical
+// (the oracle rule: the Python host + 330 tests + conformance fixtures are
+// the behavioral contract).
+//
+// Instruction inventory (the spec's contract). Deviations from the spec's
+// sketch, both documented in CHANGELOG and the roadmap:
+//
+//   * IndexGet is ONE dynamically-typed instruction rather than the spec's
+//     typed list-index / map-key split. Bruh is dynamically typed and the
+//     host-exact error text comes from the shared read_index; the spec says
+//     "the exact encoding is queue 15's choice".
+//   * Tick (budget counter) is RESERVED and never emitted. Execution
+//     budgets are enforced by a mandatory per-instruction dispatcher check
+//     instead — strictly stronger than a tick instruction (no instruction
+//     can escape budget accounting). CheckCapability is likewise defined
+//     per the spec but never emitted until capability statements land
+//     (queue 17).
+//
+// Scoping: BlockBegin/BlockEnd push/pop a frame, exactly like the AST
+// engine's exec_block. Break/Continue restore every stack to the loop
+// context's mark and redirect pc. Errors are caught by try/fallback using a
+// call-depth rule (a handler only catches errors raised at its own call
+// depth), which reproduces the host's lexical try semantics: an error in a
+// callee is caught by the caller's try, and Break/Continue/Return propagate
+// through try like host exception classes.
+//
+// Execution snapshots (IR-3) are deferred to the next increment; the Mark
+// machinery below is the unwind primitive they will build on.
+// ---------------------------------------------------------------------------
+
+use std::cell::RefCell;
+use std::mem;
+use std::rc::Rc;
+
+use crate::{
+    binary_op, call_builtin, is_builtin_name, read_index, stringify, truthy, unary_op,
+    write_index, Frame, FnDef, RuntimeError, Stmt, Value,
+};
+use crate::{Expr, Fallback};
+
+// ---------------------------------------------------------------------------
+// Instructions (IR-2)
+// ---------------------------------------------------------------------------
+
+// Tick/CheckCapability are reserved per the spec and never emitted; the
+// dead-code allowance documents that (see header).
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+enum Instr {
+    LoadConst(Value),
+    LoadName(String, usize),
+    StoreName(String),
+    AssignName(String, usize),
+    Pop,
+    Dup,
+    // Arithmetic/comparison ops are type-neutral encodings; the shared
+    // binary_op/unary_op implementations decide types at run time (see the
+    // header: documented encoding deviation).
+    Binary(String, usize),
+    Unary(String, usize),
+    MakeList(usize),
+    MakeMap(Vec<String>, usize),
+    // One dynamically-typed instruction (documented deviation).
+    IndexGet(usize),
+    IndexSetVar(String, usize, usize),
+    Call(String, usize, usize),
+    MakeFn(usize),
+    Return(usize),
+    Break(usize),
+    Continue(usize),
+    Jump(usize),
+    JumpIfFalsy(usize),
+    JumpIfTruthy(usize),
+    BlockBegin,
+    BlockEnd,
+    WhileBegin(usize, usize),
+    WhileEnd,
+    ForBegin(String, usize, usize, usize, usize, usize),
+    ForStep(usize),
+    TryBegin(usize),
+    TryEnd,
+    // Reserved per the spec; never emitted (see header).
+    Tick(usize),
+    CheckCapability,
+}
+
+// Line of the instruction currently executing, for budget errors. Most
+// instructions carry one; the few that do not report line 0 (native-only,
+// documented).
+fn instr_line(i: &Instr) -> usize {
+    match i {
+        Instr::LoadName(_, ln)
+        | Instr::AssignName(_, ln)
+        | Instr::IndexSetVar(_, _, ln)
+        | Instr::IndexGet(ln)
+        | Instr::Call(_, _, ln)
+        | Instr::Return(ln)
+        | Instr::Break(ln)
+        | Instr::Continue(ln)
+        | Instr::Binary(_, ln)
+        | Instr::Unary(_, ln)
+        | Instr::ForBegin(_, ln, ..)
+        | Instr::Tick(ln) => *ln,
+        _ => 0,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Compiled program
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct FnCode {
+    instructions: Vec<Instr>,
+}
+
+#[derive(Clone)]
+struct FnTemplate {
+    name: String,
+    params: Vec<String>,
+    line: usize,
+    code: Rc<FnCode>,
+}
+
+// ---------------------------------------------------------------------------
+// Compiler
+//
+// Single pass over the statement tree with index-based patching. Function
+// bodies are compiled on demand with the shared fn_table: every Stmt::Fn
+// (including nested ones) reserves a template slot before its body is
+// compiled, and MakeFn(idx) binds a live closure (Value::Fn) that carries
+// the captured frames plus a pointer to its bytecode.
+// ---------------------------------------------------------------------------
+
+struct Compiler {
+    fn_table: Vec<FnTemplate>,
+    out: Vec<Instr>,
+}
+
+impl Compiler {
+    fn new() -> Self {
+        Compiler { fn_table: Vec::new(), out: Vec::new() }
+    }
+
+    fn emit(&mut self, i: Instr) -> usize {
+        self.out.push(i);
+        self.out.len() - 1
+    }
+
+    // patch() overwrites the instruction recorded at the index returned by
+    // emit() (forward and backward jump targets are patched after the body
+    // is compiled).
+    fn patch(&mut self, idx: usize, i: Instr) {
+        self.out[idx] = i;
+    }
+
+    fn compile_program(&mut self, stmts: &[Stmt]) {
+        for st in stmts {
+            self.compile_stmt(st);
+        }
+    }
+
+    fn compile_stmt_list(&mut self, stmts: &[Stmt]) {
+        for st in stmts {
+            self.compile_stmt(st);
+        }
+    }
+
+    fn compile_stmt(&mut self, st: &Stmt) {
+        match st {
+            Stmt::Let(name, expr) => {
+                self.compile_expr(expr);
+                self.emit(Instr::StoreName(name.clone()));
+            }
+            Stmt::Assign(name, expr, ln) => {
+                self.compile_expr(expr);
+                self.emit(Instr::AssignName(name.clone(), *ln));
+            }
+            Stmt::AssignIndex(name, idx_exprs, expr, ln) => {
+                // Evaluation order matches the host/AST engine: all
+                // indexes, then the value, then one container lookup and
+                // one write.
+                for e in idx_exprs {
+                    self.compile_expr(e);
+                }
+                self.compile_expr(expr);
+                self.emit(Instr::IndexSetVar(name.clone(), idx_exprs.len(), *ln));
+            }
+            Stmt::If(cond, then_body, else_body) => {
+                self.compile_expr(cond);
+                let j = self.emit(Instr::JumpIfFalsy(0));
+                self.emit(Instr::BlockBegin);
+                self.compile_stmt_list(then_body);
+                self.emit(Instr::BlockEnd);
+                if let Some(eb) = else_body {
+                    let jend = self.emit(Instr::Jump(0));
+                    self.patch(j, Instr::JumpIfFalsy(self.out.len()));
+                    self.emit(Instr::BlockBegin);
+                    self.compile_stmt_list(eb);
+                    self.emit(Instr::BlockEnd);
+                    self.patch(jend, Instr::Jump(self.out.len()));
+                } else {
+                    self.patch(j, Instr::JumpIfFalsy(self.out.len()));
+                }
+            }
+            Stmt::While(cond, body) => {
+                // while_begin pushes the loop context; the condition sits
+                // between WhileBegin and the body, so a continue inside
+                // the body redirects to cond_start. break_pc is patched to
+                // the instruction after WhileEnd.
+                let wb = self.emit(Instr::WhileBegin(0, 0));
+                let cond_start = self.out.len();
+                self.compile_expr(cond);
+                let jf = self.emit(Instr::JumpIfFalsy(0));
+                self.emit(Instr::BlockBegin);
+                self.compile_stmt_list(body);
+                self.emit(Instr::BlockEnd);
+                self.emit(Instr::Jump(cond_start));
+                self.patch(jf, Instr::JumpIfFalsy(self.out.len()));
+                self.emit(Instr::WhileEnd);
+                self.patch(wb, Instr::WhileBegin(self.out.len(), cond_start));
+            }
+            Stmt::For(name, iter_expr, body, ln) => {
+                // The iterable is evaluated once (ForBegin pops it); the
+                // body frame is pushed by BlockBegin inside body_pc, so the
+                // loop variable defined by ForBegin/ForStep lives in the
+                // enclosing frame, exactly like the AST engine.
+                self.compile_expr(iter_expr);
+                let fb = self.emit(Instr::ForBegin(name.clone(), *ln, 0, 0, 0, 0));
+                let body_pc = self.out.len();
+                self.emit(Instr::BlockBegin);
+                self.compile_stmt_list(body);
+                self.emit(Instr::BlockEnd);
+                let fs = self.emit(Instr::ForStep(body_pc));
+                let end = self.out.len();
+                self.patch(
+                    fb,
+                    Instr::ForBegin(
+                        name.clone(),
+                        *ln,
+                        body_pc,
+                        end,     // break_pc: instruction after ForStep
+                        fs,      // continue_pc: the ForStep itself
+                        end,     // end_pc: empty-list skip target
+                    ),
+                );
+            }
+            Stmt::Fn(name, params, body, ln) => {
+                // Reserve the template slot BEFORE compiling the body so
+                // nested functions compiled during the body get stable
+                // indices in the shared table.
+                let idx = self.fn_table.len();
+                self.fn_table.push(FnTemplate {
+                    name: name.clone(),
+                    params: params.clone(),
+                    line: *ln,
+                    code: Rc::new(FnCode { instructions: Vec::new() }),
+                });
+                // Compile the body into a fresh instruction stream while
+                // keeping the same fn_table (nested templates must land in
+                // the shared table).
+                let saved_out = mem::replace(&mut self.out, Vec::new());
+                self.compile_stmt_list(body);
+                let body_code = Rc::new(FnCode { instructions: mem::replace(&mut self.out, saved_out) });
+                self.fn_table[idx].code = body_code;
+                self.emit(Instr::MakeFn(idx));
+                self.emit(Instr::StoreName(name.clone()));
+            }
+            Stmt::Return(expr, ln) => {
+                match expr {
+                    Some(e) => {
+                        self.compile_expr(e);
+                    }
+                    None => {
+                        self.emit(Instr::LoadConst(Value::Null));
+                    }
+                }
+                self.emit(Instr::Return(*ln));
+            }
+            Stmt::Break(ln) => {
+                self.emit(Instr::Break(*ln));
+            }
+            Stmt::Continue(ln) => {
+                self.emit(Instr::Continue(*ln));
+            }
+            Stmt::Try(body, fallback) => {
+                let tb = self.emit(Instr::TryBegin(0));
+                self.emit(Instr::BlockBegin);
+                self.compile_stmt_list(body);
+                self.emit(Instr::BlockEnd);
+                self.emit(Instr::TryEnd);
+                let jend = self.emit(Instr::Jump(0));
+                let handler = self.out.len();
+                self.patch(tb, Instr::TryBegin(handler));
+                self.emit(Instr::BlockBegin);
+                match fallback {
+                    Fallback::Block(stmts) => self.compile_stmt_list(stmts),
+                    Fallback::Expr(e) => {
+                        self.compile_expr(e);
+                        self.emit(Instr::Pop);
+                    }
+                }
+                self.emit(Instr::BlockEnd);
+                self.patch(jend, Instr::Jump(self.out.len()));
+            }
+            Stmt::Expr(expr) => {
+                self.compile_expr(expr);
+                self.emit(Instr::Pop);
+            }
+        }
+    }
+
+    fn compile_expr(&mut self, e: &Expr) {
+        match e {
+            Expr::Num(v, is_int) => {
+                let val = if *is_int {
+                    Value::Int(*v as i64)
+                } else {
+                    Value::Float(*v)
+                };
+                self.emit(Instr::LoadConst(val));
+            }
+            Expr::Str(s) => {
+                self.emit(Instr::LoadConst(Value::Str(s.clone())));
+            }
+            Expr::Bool(b) => {
+                self.emit(Instr::LoadConst(Value::Bool(*b)));
+            }
+            Expr::Null => {
+                self.emit(Instr::LoadConst(Value::Null));
+            }
+            Expr::Var(name, ln) => {
+                self.emit(Instr::LoadName(name.clone(), *ln));
+            }
+            Expr::List(items) => {
+                for it in items {
+                    self.compile_expr(it);
+                }
+                self.emit(Instr::MakeList(items.len()));
+            }
+            Expr::Map(pairs) => {
+                for (_, v) in pairs {
+                    self.compile_expr(v);
+                }
+                let keys = pairs.iter().map(|(k, _)| k.clone()).collect();
+                self.emit(Instr::MakeMap(keys, pairs.len()));
+            }
+            Expr::Un(op, inner, ln) => {
+                self.compile_expr(inner);
+                self.emit(Instr::Unary(op.clone(), *ln));
+            }
+            Expr::Bin(op, l, r, ln) => {
+                if op == "and" || op == "or" {
+                    // Short-circuit returning the operand itself (host
+                    // semantics): dup the left value, jump past the right
+                    // evaluation when the decision is made, else pop and
+                    // evaluate the right side.
+                    self.compile_expr(l);
+                    self.emit(Instr::Dup);
+                    let j = if op == "and" {
+                        self.emit(Instr::JumpIfFalsy(0))
+                    } else {
+                        self.emit(Instr::JumpIfTruthy(0))
+                    };
+                    self.emit(Instr::Pop);
+                    self.compile_expr(r);
+                    let end = self.out.len();
+                    if op == "and" {
+                        self.patch(j, Instr::JumpIfFalsy(end));
+                    } else {
+                        self.patch(j, Instr::JumpIfTruthy(end));
+                    }
+                } else {
+                    self.compile_expr(l);
+                    self.compile_expr(r);
+                    self.emit(Instr::Binary(op.clone(), *ln));
+                }
+            }
+            Expr::Index(obj, idx, ln) => {
+                self.compile_expr(obj);
+                self.compile_expr(idx);
+                self.emit(Instr::IndexGet(*ln));
+            }
+            Expr::Call(name, args, ln) => {
+                for a in args {
+                    self.compile_expr(a);
+                }
+                self.emit(Instr::Call(name.clone(), args.len(), *ln));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Runtime structures
+// ---------------------------------------------------------------------------
+
+// The unwind primitive: stack lengths captured at loop/try/call entry.
+// IR-3 execution snapshots will serialize exactly this plus the instruction
+// pointer, call stack, value stack and variable environments.
+#[derive(Clone, Copy)]
+struct Mark {
+    frames_len: usize,
+    stack_len: usize,
+    // Loop contexts unwind explicitly (Break/Continue/ForEnd manage their
+    // own pops), so the mark records this for IR-3 snapshots only.
+    #[allow(dead_code)]
+    loop_stack_len: usize,
+    #[allow(dead_code)] // captured for IR-3 snapshots; unused by unwinding
+    try_stack_len: usize,
+    call_stack_len: usize,
+}
+
+struct CallFrame {
+    fn_name: String,
+    // loop_stack depth at call time: the guard that makes 'break'/'continue'
+    // unable to escape a function (mirrors the AST engine's signal check).
+    loop_base: usize,
+    mark: Mark,
+    saved: Vec<Frame>,
+}
+
+struct LoopCtx {
+    break_pc: usize,
+    continue_pc: usize,
+    mark: Mark,
+    items: Vec<Value>,
+    idx: usize,
+    var: String,
+}
+
+struct TryCtx {
+    handler_pc: usize,
+    mark: Mark,
+}
+
+enum StepOut {
+    Next,
+    Ret(Value),
+}
+
+pub struct Vm {
+    frames: Vec<Frame>,
+    stack: Vec<Value>,
+    call_stack: Vec<CallFrame>,
+    loop_stack: Vec<LoopCtx>,
+    try_stack: Vec<TryCtx>,
+    budget: Option<u64>,
+    ticks: u64,
+    fn_table: Vec<FnTemplate>,
+}
+
+impl Vm {
+    pub fn new(budget: Option<u64>) -> Self {
+        Vm {
+            frames: vec![Rc::new(RefCell::new(Vec::new()))],
+            stack: Vec::new(),
+            call_stack: Vec::new(),
+            loop_stack: Vec::new(),
+            try_stack: Vec::new(),
+            budget,
+            ticks: 0,
+            fn_table: Vec::new(),
+        }
+    }
+
+    pub fn run_program(&mut self, stmts: &[Stmt]) -> Result<(), RuntimeError> {
+        let mut c = Compiler::new();
+        c.compile_program(stmts);
+        self.fn_table = c.fn_table;
+        let code = Rc::new(FnCode { instructions: c.out });
+        let _ = self.execute(&code)?;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Variable access (mirrors Engine::define/lookup/set/lookup_fn exactly)
+    // -----------------------------------------------------------------------
+
+    // define() writes to the current frame only (host Env.define).
+    fn define(&mut self, name: &str, value: Value) {
+        let mut vars = self.frames.last_mut().unwrap().borrow_mut();
+        if let Some(slot) = vars.iter_mut().find(|(n, _)| n == name) {
+            slot.1 = value;
+        } else {
+            vars.push((name.to_string(), value));
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Option<Value> {
+        for frame in self.frames.iter().rev() {
+            let vars = frame.borrow();
+            if let Some((_, v)) = vars.iter().rev().find(|(n, _)| n == name) {
+                return Some(v.clone());
+            }
+        }
+        None
+    }
+
+    // set() walks frames innermost-first and writes the innermost
+    // existing binding (host Env.set).
+    fn set(&mut self, name: &str, value: Value, line: usize) -> Result<(), RuntimeError> {
+        for frame in self.frames.iter().rev() {
+            let mut vars = frame.borrow_mut();
+            if let Some(slot) = vars.iter_mut().find(|(n, _)| n == name) {
+                slot.1 = value;
+                return Ok(());
+            }
+        }
+        Err(RuntimeError::new(
+            format!(
+                "cannot assign to undefined variable '{}'; use 'let'",
+                name
+            ),
+            line,
+        ))
+    }
+
+    // Nearest binding that is a function; a non-function binding of the
+    // same name is skipped and the search continues outward (host
+    // semantics).
+    fn lookup_fn(&self, name: &str) -> Option<Rc<FnDef>> {
+        for frame in self.frames.iter().rev() {
+            let vars = frame.borrow();
+            if let Some((_, Value::Fn(f))) = vars.iter().rev().find(|(n, _)| n == name) {
+                return Some(f.clone());
+            }
+        }
+        None
+    }
+
+    // -----------------------------------------------------------------------
+    // Marks and unwinding
+    // -----------------------------------------------------------------------
+
+    fn mark(&self) -> Mark {
+        Mark {
+            frames_len: self.frames.len(),
+            stack_len: self.stack.len(),
+            loop_stack_len: self.loop_stack.len(),
+            try_stack_len: self.try_stack.len(),
+            call_stack_len: self.call_stack.len(),
+        }
+    }
+
+    // restore() truncates frames/stack/try_stack/call_stack to the mark.
+    // loop_stack is deliberately NOT restored here: Break has already
+    // popped its context, and Continue must keep the context alive (the
+    // ForStep needs items/idx). Errors unwind loop contexts too, because
+    // the try handler restores to its own mark.
+    fn restore(&mut self, m: &Mark) {
+        self.frames.truncate(m.frames_len);
+        self.stack.truncate(m.stack_len);
+        self.try_stack.truncate(m.try_stack_len);
+        self.call_stack.truncate(m.call_stack_len);
+    }
+
+    // -----------------------------------------------------------------------
+    // Function calls (re-entrant: map/filter/reduce callbacks run
+    // mid-instruction through Rust recursion)
+    // -----------------------------------------------------------------------
+
+    fn run_function(&mut self, f: &Rc<FnDef>, args: Vec<Value>) -> Result<Value, RuntimeError> {
+        if args.len() != f.params.len() {
+            return Err(RuntimeError::new(
+                format!(
+                    "{}() takes {} arguments, got {}",
+                    f.name,
+                    f.params.len(),
+                    args.len()
+                ),
+                f.line,
+            ));
+        }
+        let code = match &f.vcode {
+            Some(c) => c.clone(),
+            None => {
+                return Err(RuntimeError::new(
+                    format!(
+                        "internal error: function '{}' has no bytecode in the VM tier",
+                        f.name
+                    ),
+                    f.line,
+                ))
+            }
+        };
+        // The call frame sits on top of the closure's captured frames,
+        // shared by Rc, so closures mutate their defining environment by
+        // reference like the host.
+        let saved = mem::replace(&mut self.frames, f.captured.clone());
+        self.frames.push(Rc::new(RefCell::new(Vec::new())));
+        for (p, a) in f.params.iter().zip(args.into_iter()) {
+            self.define(p, a);
+        }
+        let mark = self.mark();
+        self.call_stack.push(CallFrame {
+            fn_name: f.name.clone(),
+            loop_base: self.loop_stack.len(),
+            mark,
+            saved,
+        });
+        let out = self.execute(&code);
+        // Cleanup on EVERY exit path (Ok and Err): pop the call frame,
+        // restore the caller's frames, unwind all stacks to the mark.
+        if let Some(cf) = self.call_stack.pop() {
+            self.frames = cf.saved;
+            self.restore(&cf.mark);
+        }
+        out
+    }
+
+    // -----------------------------------------------------------------------
+    // Dispatch loop
+    // -----------------------------------------------------------------------
+
+    fn execute(&mut self, code: &Rc<FnCode>) -> Result<Value, RuntimeError> {
+        let mut pc: usize = 0;
+        loop {
+            if pc >= code.instructions.len() {
+                return Ok(Value::Null);
+            }
+            // Budget: a mandatory per-instruction dispatcher check, strictly
+            // stronger than the spec's reserved tick instruction (no
+            // instruction can escape budget accounting). Native-only; the
+            // host has no budget (documented divergence).
+            if let Some(b) = self.budget {
+                self.ticks += 1;
+                if self.ticks >= b {
+                    let line = instr_line(&code.instructions[pc]);
+                    return Err(RuntimeError::new(
+                        format!("execution budget exceeded ({} steps)", b),
+                        line,
+                    ));
+                }
+            }
+            let instr = code.instructions[pc].clone();
+            pc += 1;
+            match self.step(instr, &mut pc) {
+                Ok(StepOut::Next) => {}
+                Ok(StepOut::Ret(v)) => return Ok(v),
+                Err(e) => {
+                    // try/fallback: only a handler at the CURRENT call depth
+                    // catches. A handler recorded at a shallower call depth
+                    // (the error was raised inside a callee) lets the error
+                    // propagate up through Rust recursion, where each
+                    // enclosing run_function unwinds its frame before the
+                    // error resurfaces in the caller's dispatch loop — this
+                    // exactly reproduces the host's lexical try semantics.
+                    let d = self.call_stack.len();
+                    match self.try_stack.last() {
+                        None => return Err(e),
+                        Some(ctx) => {
+                            if ctx.mark.call_stack_len < d {
+                                return Err(e);
+                            }
+                            let ctx = self.try_stack.pop().unwrap();
+                            self.restore(&ctx.mark);
+                            self.define("err", Value::Str(e.to_string()));
+                            pc = ctx.handler_pc;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn step(&mut self, instr: Instr, pc: &mut usize) -> Result<StepOut, RuntimeError> {
+        match instr {
+            Instr::LoadConst(v) => {
+                self.stack.push(v);
+            }
+            Instr::LoadName(name, ln) => {
+                let v = self.lookup(&name).ok_or_else(|| {
+                    RuntimeError::new(format!("undefined variable '{}'", name), ln)
+                })?;
+                self.stack.push(v);
+            }
+            Instr::StoreName(name) => {
+                let v = self.stack.pop().unwrap_or(Value::Null);
+                self.define(&name, v);
+            }
+            Instr::AssignName(name, ln) => {
+                let v = self.stack.pop().unwrap_or(Value::Null);
+                self.set(&name, v, ln)?;
+            }
+            Instr::Pop => {
+                self.stack.pop();
+            }
+            Instr::Dup => {
+                let t = self.stack.last().cloned();
+                match t {
+                    Some(v) => self.stack.push(v),
+                    None => self.stack.push(Value::Null),
+                }
+            }
+            Instr::Binary(op, ln) => {
+                let right = self.stack.pop().unwrap_or(Value::Null);
+                let left = self.stack.pop().unwrap_or(Value::Null);
+                let v = binary_op(&op, left, right, ln)?;
+                self.stack.push(v);
+            }
+            Instr::Unary(op, ln) => {
+                let v = self.stack.pop().unwrap_or(Value::Null);
+                let v = unary_op(&op, v, ln)?;
+                self.stack.push(v);
+            }
+            Instr::MakeList(n) => {
+                let mut items = Vec::with_capacity(n);
+                for _ in 0..n {
+                    items.push(self.stack.pop().unwrap_or(Value::Null));
+                }
+                items.reverse(); // stack order was right-to-left
+                self.stack.push(Value::List(items));
+            }
+            Instr::MakeMap(keys, n) => {
+                let mut vals = Vec::with_capacity(n);
+                for _ in 0..n {
+                    vals.push(self.stack.pop().unwrap_or(Value::Null));
+                }
+                vals.reverse();
+                let mut pairs = Vec::with_capacity(n);
+                for (k, v) in keys.into_iter().zip(vals.into_iter()) {
+                    pairs.push((k, v));
+                }
+                self.stack.push(Value::Map(pairs));
+            }
+            Instr::IndexGet(ln) => {
+                let idx = self.stack.pop().unwrap_or(Value::Null);
+                let obj = self.stack.pop().unwrap_or(Value::Null);
+                let v = read_index(&obj, &idx).map_err(|m| RuntimeError::new(m, ln))?;
+                self.stack.push(v);
+            }
+            Instr::IndexSetVar(name, nidx, ln) => {
+                // Stack layout: [idx0 .. idxN-1, value] with value on top.
+                let value = self.stack.pop().unwrap_or(Value::Null);
+                let start = self.stack.len().saturating_sub(nidx);
+                let idxs: Vec<Value> = self.stack.drain(start..).collect();
+                let mut obj = self.lookup(&name).ok_or_else(|| {
+                    RuntimeError::new(format!("undefined variable '{}'", name), ln)
+                })?;
+                for i in &idxs[..idxs.len().saturating_sub(1)] {
+                    obj = read_index(&obj, i).map_err(|m| RuntimeError::new(m, ln))?;
+                }
+                if let Some(last) = idxs.last() {
+                    write_index(&mut obj, last, value)
+                        .map_err(|m| RuntimeError::new(m, ln))?;
+                }
+                self.set(&name, obj, ln)?;
+            }
+            Instr::Call(name, nargs, ln) => {
+                let mut vals = Vec::with_capacity(nargs);
+                for _ in 0..nargs {
+                    vals.push(self.stack.pop().unwrap_or(Value::Null));
+                }
+                vals.reverse();
+                let result = if is_builtin_name(&name) {
+                    // One builtin implementation shared with the AST engine;
+                    // invoke runs user functions through the VM's own
+                    // run_function, so map/filter/reduce work over closures
+                    // in both tiers.
+                    let mut invoke = |f: &Rc<FnDef>, a: Vec<Value>| -> Result<Value, RuntimeError> {
+                        self.run_function(f, a)
+                    };
+                    call_builtin(&name, vals, ln, &mut invoke)?
+                } else {
+                    match self.lookup_fn(&name) {
+                        Some(f) => self.run_function(&f, vals)?,
+                        None => {
+                            return Err(RuntimeError::new(
+                                format!("unknown function or capability '{}'", name),
+                                ln,
+                            ));
+                        }
+                    }
+                };
+                self.stack.push(result);
+            }
+            Instr::MakeFn(idx) => {
+                let t = self.fn_table[idx].clone();
+                let f = Rc::new(FnDef {
+                    name: t.name.clone(),
+                    params: t.params.clone(),
+                    body: Vec::new(),
+                    captured: self.frames.clone(),
+                    line: t.line,
+                    vcode: Some(t.code.clone()),
+                });
+                self.stack.push(Value::Fn(f));
+            }
+            Instr::Return(ln) => {
+                if self.call_stack.is_empty() {
+                    return Err(RuntimeError::new("'return' outside of a function", ln));
+                }
+                let v = self.stack.pop().unwrap_or(Value::Null);
+                return Ok(StepOut::Ret(v));
+            }
+            Instr::Break(ln) => {
+                if self.loop_stack.is_empty() {
+                    return Err(RuntimeError::new("'break' outside of a loop", ln));
+                }
+                if let Some(cf) = self.call_stack.last() {
+                    if self.loop_stack.len() <= cf.loop_base {
+                        return Err(RuntimeError::new(
+                            format!("'break' cannot escape function '{}'", cf.fn_name),
+                            ln,
+                        ));
+                    }
+                }
+                let ctx = self.loop_stack.pop().unwrap();
+                self.restore(&ctx.mark);
+                *pc = ctx.break_pc;
+            }
+            Instr::Continue(ln) => {
+                if self.loop_stack.is_empty() {
+                    return Err(RuntimeError::new("'continue' outside of a loop", ln));
+                }
+                if let Some(cf) = self.call_stack.last() {
+                    if self.loop_stack.len() <= cf.loop_base {
+                        return Err(RuntimeError::new(
+                            format!("'continue' cannot escape function '{}'", cf.fn_name),
+                            ln,
+                        ));
+                    }
+                }
+                // Keep the loop context alive (ForStep needs items/idx).
+                let (mark, cpc) = {
+                    let ctx = self.loop_stack.last().unwrap();
+                    (ctx.mark, ctx.continue_pc)
+                };
+                self.restore(&mark);
+                *pc = cpc;
+            }
+            Instr::Jump(t) => {
+                *pc = t;
+            }
+            Instr::JumpIfFalsy(t) => {
+                let v = self.stack.pop().unwrap_or(Value::Null);
+                if !truthy(&v) {
+                    *pc = t;
+                }
+            }
+            Instr::JumpIfTruthy(t) => {
+                let v = self.stack.pop().unwrap_or(Value::Null);
+                if truthy(&v) {
+                    *pc = t;
+                }
+            }
+            Instr::BlockBegin => {
+                self.frames.push(Rc::new(RefCell::new(Vec::new())));
+            }
+            Instr::BlockEnd => {
+                self.frames.pop();
+            }
+            Instr::WhileBegin(break_pc, continue_pc) => {
+                let mark = self.mark();
+                self.loop_stack.push(LoopCtx {
+                    break_pc,
+                    continue_pc,
+                    mark,
+                    items: Vec::new(),
+                    idx: 0,
+                    var: String::new(),
+                });
+            }
+            Instr::WhileEnd => {
+                self.loop_stack.pop();
+            }
+            Instr::ForBegin(name, ln, body_pc, break_pc, continue_pc, end_pc) => {
+                let iter = self.stack.pop().unwrap_or(Value::Null);
+                let items = match iter {
+                    Value::List(l) => l,
+                    other => {
+                        return Err(RuntimeError::new(
+                            format!("for-in expects a list, got {}", stringify(&other)),
+                            ln,
+                        ))
+                    }
+                };
+                let mark = self.mark();
+                self.loop_stack.push(LoopCtx {
+                    break_pc,
+                    continue_pc,
+                    mark,
+                    items,
+                    idx: 0,
+                    var: name.clone(),
+                });
+                if self.loop_stack.last().unwrap().items.is_empty() {
+                    // Empty list: pop the context and skip to the end, so
+                    // the loop-depth bookkeeping nets to zero (AST engine).
+                    self.loop_stack.pop();
+                    *pc = end_pc;
+                } else {
+                    let first = self.loop_stack.last().unwrap().items[0].clone();
+                    self.define(&name, first);
+                    *pc = body_pc;
+                }
+            }
+            Instr::ForStep(body_pc) => {
+                let (var, item) = {
+                    let ctx = self.loop_stack.last_mut().unwrap();
+                    ctx.idx += 1;
+                    let item = if ctx.idx < ctx.items.len() {
+                        Some(ctx.items[ctx.idx].clone())
+                    } else {
+                        None
+                    };
+                    (ctx.var.clone(), item)
+                };
+                if let Some(v) = item {
+                    self.define(&var, v);
+                    *pc = body_pc;
+                } else {
+                    self.loop_stack.pop();
+                }
+            }
+            Instr::TryBegin(handler) => {
+                let mark = self.mark();
+                self.try_stack.push(TryCtx {
+                    handler_pc: handler,
+                    mark,
+                });
+            }
+            Instr::TryEnd => {
+                self.try_stack.pop();
+            }
+            // Reserved per the spec, never emitted (see header).
+            Instr::Tick(ln) => {
+                return Err(RuntimeError::new(
+                    "internal error: Tick is reserved and never emitted",
+                    ln,
+                ));
+            }
+            Instr::CheckCapability => {
+                return Err(RuntimeError::new(
+                    "internal error: CheckCapability is reserved and never emitted",
+                    0,
+                ));
+            }
+        }
+        Ok(StepOut::Next)
+    }
+}

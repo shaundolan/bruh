@@ -1,9 +1,12 @@
 // Native bootstrap runtime for bruh (queue 15).
 //
-// Runs .bru programs with no Python involved at runtime. This is
-// the AST-walking stage the spec permits for debug parity (see
-// docs/native-spec.md, IR-1); the bytecode VM (IR-2) with VM-enforced
-// budgets and snapshots is the next stage.
+// Runs .bru programs with no Python involved at runtime. Two execution
+// tiers over one shared semantics core (see docs/native-spec.md, IR-1):
+// the default AST-walking engine, and the bytecode stack-machine VM
+// (--vm, IR-2) with VM-enforced execution budgets (--budget N). Both
+// tiers must stay byte-identical to each other and to the Python
+// oracle on the conformance fixtures (native/run_differential.py runs
+// all three ways). Execution snapshots (IR-3) are the next stage.
 //
 // Semantics follow the Python reference implementation (the oracle):
 //   - VR-1: tagged values, never shape-dispatched (VR-2). Maps are
@@ -51,12 +54,28 @@
 //   - num() error text quotes its argument; strings containing both
 //     quote styles render differently from Python's repr.
 //   - use/agent/goal/intent/capability statements are not ported.
+//   - VM tier (src/vm.rs): the instruction inventory follows the spec
+//     contract, with one documented encoding deviation - a single
+//     dynamically-typed IndexGet instead of the spec's typed
+//     list-index/map-key split (the spec leaves the exact encoding to
+//     queue 15; error text stays host-exact via shared read_index).
+//     Tick/CheckCapability are reserved and never emitted; budgets are
+//     instead a mandatory per-instruction dispatcher check (strictly
+//     stronger). --budget is native-only: the AST engine and the host
+//     have no budget, so budgeted runs intentionally diverge from the
+//     oracle by erroring.
+//   - VM tier known micro-divergence: a top-level "return <expr>"
+//     evaluates the expression before reporting "'return' outside of
+//     a function", where the AST engine errors first. No fixture
+//     covers it; recorded, not inherited.
 
 use std::cell::RefCell;
 use std::env;
 use std::fs;
 use std::process::exit;
 use std::rc::Rc;
+
+mod vm;
 
 // ---------------------------------------------------------------------------
 // Values (VR-1)
@@ -74,6 +93,10 @@ struct FnDef {
     captured: Vec<Frame>,
     // The 'fn' keyword's line; arity errors report here (host fn.line).
     line: usize,
+    // Bytecode for the VM tier (IR-1/IR-2, docs/native-spec.md). The
+    // AST engine never populates it; the VM compiler does, and only
+    // the VM executes it.
+    vcode: Option<Rc<vm::FnCode>>,
 }
 
 #[derive(Clone, Debug)]
@@ -1181,6 +1204,7 @@ impl Engine {
                     body: body.clone(),
                     captured: self.frames.clone(),
                     line: *ln,
+                    vcode: None,
                 });
                 self.define(name, Value::Fn(f));
                 Ok(Ctrl::Normal)
@@ -1335,20 +1359,7 @@ impl Engine {
             }
             Expr::Un(op, inner, ln) => {
                 let v = self.eval(inner)?;
-                if op == "-" {
-                    match as_number(&v) {
-                        Some(n) => Ok(match v {
-                            Value::Int(_) => Value::Int(-(n as i64)),
-                            _ => Value::Float(-n),
-                        }),
-                        None => Err(RuntimeError::new(
-                            format!("unary '-' expects a number, got {}", stringify(&v)),
-                            *ln,
-                        )),
-                    }
-                } else {
-                    Ok(Value::Bool(!truthy(&v)))
-                }
+                unary_op(op, v, *ln)
             }
             Expr::Bin(op, l, r, ln) => self.eval_bin(op, l, r, *ln),
             Expr::Index(obj, idx, ln) => {
@@ -1379,374 +1390,425 @@ impl Engine {
         }
         let left = self.eval(le)?;
         let right = self.eval(re)?;
-
-        if op == "==" {
-            return Ok(Value::Bool(eq_values(&left, &right)));
-        }
-        if op == "!=" {
-            return Ok(Value::Bool(!eq_values(&left, &right)));
-        }
-        if op == "<" || op == "<=" || op == ">" || op == ">=" {
-            match (&left, &right) {
-                (Value::Str(_), Value::Str(_)) => {}
-                (x, y) if is_number(x) && is_number(y) => {}
-                _ => {
-                    return Err(RuntimeError::new(
-                        format!(
-                            "comparison {:?} needs two numbers or two strings, got {} and {}",
-                            op,
-                            stringify(&left),
-                            stringify(&right)
-                        ),
-                        line,
-                    ))
-                }
-            };
-            let res = match op {
-                "<" => left_lt(&left, &right),
-                "<=" => !left_gt(&left, &right),
-                ">" => left_gt(&left, &right),
-                _ => !left_lt(&left, &right),
-            };
-            return Ok(Value::Bool(res));
-        }
-        if op == "+" {
-            if matches!(left, Value::Str(_)) || matches!(right, Value::Str(_)) {
-                if (is_number(&left) && matches!(right, Value::Str(_)))
-                    || (matches!(left, Value::Str(_)) && is_number(&right))
-                {
-                    return Err(RuntimeError::new(
-                        "use str() to convert numbers before concatenating with +",
-                        line,
-                    ));
-                }
-                return Ok(Value::Str(stringify(&left) + &stringify(&right)));
-            }
-            if let (Value::List(xs), Value::List(ys)) = (&left, &right) {
-                let mut out = xs.clone();
-                out.extend(ys.clone());
-                return Ok(Value::List(out));
-            }
-            if is_number(&left) && is_number(&right) {
-                return arith(&left, &right, "+", line);
-            }
-            return Err(RuntimeError::new(
-                format!("cannot add {} and {}", stringify(&left), stringify(&right)),
-                line,
-            ));
-        }
-        if op == "-" || op == "*" || op == "/" || op == "%" {
-            if !is_number(&left) || !is_number(&right) {
-                let bad = if !is_number(&left) { &left } else { &right };
-                return Err(RuntimeError::new(
-                    format!(
-                        "operator {:?} expects numbers, got {}",
-                        op,
-                        stringify(bad)
-                    ),
-                    line,
-                ));
-            }
-            return arith(&left, &right, op, line);
-        }
-        Err(RuntimeError::new(
-            format!("unknown operator {:?}", op),
-            line,
-        ))
+        binary_op(op, left, right, line)
     }
 
+    // eval_call evaluates every argument first (host order), then
+    // dispatches: builtins take precedence, then user functions.
     fn eval_call(&mut self, name: &str, args: &[Expr], line: usize) -> Result<Value, RuntimeError> {
         let mut vals = Vec::new();
         for a in args {
             vals.push(self.eval(a)?);
         }
-        match name {
-            "print" => {
-                if vals.len() != 1 {
-                    return Err(RuntimeError::new(
-                        format!("print() takes 1-1 arguments, got {}", vals.len()),
-                        line,
-                    ));
-                }
-                let text = stringify(&vals[0]);
-                println!("{}", text);
-                Ok(Value::Null)
+        if is_builtin_name(name) {
+            return call_builtin(name, vals, line, &mut |f, a| self.call_function(f, a));
+        }
+        // Builtins take precedence, then user functions; a
+        // non-function binding under the same name is skipped
+        // and the search continues outward (host semantics).
+        if let Some(f) = self.lookup_fn(name) {
+            return self.call_function(&f, vals);
+        }
+        Err(RuntimeError::new(
+            format!("unknown function or capability '{}'", name),
+            line,
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared operator and builtin semantics
+//
+// The AST engine and the VM (vm.rs) both route through these so the two
+// execution tiers cannot drift: one implementation of every operator and
+// builtin, byte-identical error text (queue 15, docs/native-spec.md).
+// `invoke` calls a user function (Engine::call_function or Vm::run_function);
+// builtins share it so map/filter/reduce work over closures in both tiers.
+// ---------------------------------------------------------------------------
+
+fn binary_op(op: &str, left: Value, right: Value, line: usize) -> Result<Value, RuntimeError> {
+    if op == "==" {
+        return Ok(Value::Bool(eq_values(&left, &right)));
+    }
+    if op == "!=" {
+        return Ok(Value::Bool(!eq_values(&left, &right)));
+    }
+    if op == "<" || op == "<=" || op == ">" || op == ">=" {
+        match (&left, &right) {
+            (Value::Str(_), Value::Str(_)) => {}
+            (x, y) if is_number(x) && is_number(y) => {}
+            _ => {
+                return Err(RuntimeError::new(
+                    format!(
+                        "comparison {:?} needs two numbers or two strings, got {} and {}",
+                        op,
+                        stringify(&left),
+                        stringify(&right)
+                    ),
+                    line,
+                ))
             }
-            "str" => {
-                if vals.len() != 1 {
-                    return Err(RuntimeError::new(
-                        format!("str() takes 1-1 arguments, got {}", vals.len()),
-                        line,
-                    ));
-                }
-                Ok(Value::Str(stringify(&vals[0])))
+        };
+        let res = match op {
+            "<" => left_lt(&left, &right),
+            "<=" => !left_gt(&left, &right),
+            ">" => left_gt(&left, &right),
+            _ => !left_lt(&left, &right),
+        };
+        return Ok(Value::Bool(res));
+    }
+    if op == "+" {
+        if matches!(left, Value::Str(_)) || matches!(right, Value::Str(_)) {
+            if (is_number(&left) && matches!(right, Value::Str(_)))
+                || (matches!(left, Value::Str(_)) && is_number(&right))
+            {
+                return Err(RuntimeError::new(
+                    "use str() to convert numbers before concatenating with +",
+                    line,
+                ));
             }
-            "len" => {
-                if vals.len() != 1 {
-                    return Err(RuntimeError::new(
-                        format!("len() takes 1-1 arguments, got {}", vals.len()),
-                        line,
-                    ));
-                }
-                match &vals[0] {
-                    Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
-                    Value::List(l) => Ok(Value::Int(l.len() as i64)),
-                    other => Err(RuntimeError::new(
-                        format!("len() expects string or list, got {}", type_name(other)),
-                        line,
-                    )),
-                }
+            return Ok(Value::Str(stringify(&left) + &stringify(&right)));
+        }
+        if let (Value::List(xs), Value::List(ys)) = (&left, &right) {
+            let mut out = xs.clone();
+            out.extend(ys.clone());
+            return Ok(Value::List(out));
+        }
+        if is_number(&left) && is_number(&right) {
+            return arith(&left, &right, "+", line);
+        }
+        return Err(RuntimeError::new(
+            format!("cannot add {} and {}", stringify(&left), stringify(&right)),
+            line,
+        ));
+    }
+    if op == "-" || op == "*" || op == "/" || op == "%" {
+        if !is_number(&left) || !is_number(&right) {
+            let bad = if !is_number(&left) { &left } else { &right };
+            return Err(RuntimeError::new(
+                format!(
+                    "operator {:?} expects numbers, got {}",
+                    op,
+                    stringify(bad)
+                ),
+                line,
+            ));
+        }
+        return arith(&left, &right, op, line);
+    }
+    Err(RuntimeError::new(
+        format!("unknown operator {:?}", op),
+        line,
+    ))
+}
+
+fn unary_op(op: &str, v: Value, line: usize) -> Result<Value, RuntimeError> {
+    if op == "-" {
+        match as_number(&v) {
+            Some(n) => Ok(match v {
+                Value::Int(_) => Value::Int(-(n as i64)),
+                _ => Value::Float(-n),
+            }),
+            None => Err(RuntimeError::new(
+                format!("unary '-' expects a number, got {}", stringify(&v)),
+                line,
+            )),
+        }
+    } else {
+        Ok(Value::Bool(!truthy(&v)))
+    }
+}
+
+fn is_builtin_name(name: &str) -> bool {
+    matches!(
+        name,
+        "print" | "str" | "len" | "num" | "error" | "map" | "filter" | "reduce" | "keys"
+            | "sort" | "range"
+    )
+}
+
+// The single builtin implementation. `invoke` runs a user function with
+// the given arguments; it is the only way map/filter/reduce touch
+// closures, so builtin behavior is identical in the AST engine and the VM.
+fn call_builtin(
+    name: &str,
+    vals: Vec<Value>,
+    line: usize,
+    invoke: &mut dyn FnMut(&Rc<FnDef>, Vec<Value>) -> Result<Value, RuntimeError>,
+) -> Result<Value, RuntimeError> {
+    match name {
+        "print" => {
+            if vals.len() != 1 {
+                return Err(RuntimeError::new(
+                    format!("print() takes 1-1 arguments, got {}", vals.len()),
+                    line,
+                ));
             }
-            "num" => {
-                if vals.len() != 1 {
-                    return Err(RuntimeError::new(
-                        format!("num() takes 1-1 arguments, got {}", vals.len()),
-                        line,
-                    ));
-                }
-                match &vals[0] {
-                    Value::Int(_) | Value::Float(_) => Ok(vals[0].clone()),
-                    Value::Str(s) => {
-                        if let Ok(i) = s.trim().parse::<i64>() {
-                            return Ok(Value::Int(i));
-                        }
-                        if let Ok(f) = s.trim().parse::<f64>() {
-                            return Ok(Value::Float(f));
-                        }
-                        Err(RuntimeError::new(
-                            format!("num(): cannot parse '{}'", s),
-                            line,
-                        ))
-                    }
-                    other => Err(RuntimeError::new(
-                        format!("num(): cannot parse '{}'", stringify(other)),
-                        line,
-                    )),
-                }
+            let text = stringify(&vals[0]);
+            println!("{}", text);
+            Ok(Value::Null)
+        }
+        "str" => {
+            if vals.len() != 1 {
+                return Err(RuntimeError::new(
+                    format!("str() takes 1-1 arguments, got {}", vals.len()),
+                    line,
+                ));
             }
-            "error" => {
-                if vals.len() != 1 {
-                    return Err(RuntimeError::new(
-                        format!("error() takes 1-1 arguments, got {}", vals.len()),
-                        line,
-                    ));
-                }
-                Err(RuntimeError::new(stringify(&vals[0]), line))
+            Ok(Value::Str(stringify(&vals[0])))
+        }
+        "len" => {
+            if vals.len() != 1 {
+                return Err(RuntimeError::new(
+                    format!("len() takes 1-1 arguments, got {}", vals.len()),
+                    line,
+                ));
             }
-            "map" | "filter" | "reduce" => {
-                let (min_args, max_args) = if name == "reduce" { (2, 3) } else { (2, 2) };
-                if !(min_args <= vals.len() && vals.len() <= max_args) {
-                    return Err(RuntimeError::new(
-                        format!(
-                            "{}() takes {}-{} arguments, got {}",
-                            name,
-                            min_args,
-                            max_args,
-                            vals.len()
-                        ),
-                        line,
-                    ));
-                }
-                // Host _check_hof: function first, then list, each
-                // reported with stringify() of the actual value.
-                let fn_val = vals[0].clone();
-                let list_val = vals[1].clone();
-                let f = match &fn_val {
-                    Value::Fn(f) => f.clone(),
-                    other => {
-                        return Err(RuntimeError::new(
-                            format!(
-                                "{}() expects a function as first argument, got {}",
-                                name,
-                                stringify(other)
-                            ),
-                            line,
-                        ))
-                    }
-                };
-                let items = match &list_val {
-                    Value::List(l) => l.clone(),
-                    other => {
-                        return Err(RuntimeError::new(
-                            format!(
-                                "{}() expects a list, got {}",
-                                name,
-                                stringify(other)
-                            ),
-                            line,
-                        ))
-                    }
-                };
-                match name {
-                    "map" => {
-                        let mut out = Vec::new();
-                        for x in items {
-                            out.push(self.call_function(&f, vec![x])?);
-                        }
-                        Ok(Value::List(out))
-                    }
-                    "filter" => {
-                        let mut out = Vec::new();
-                        for x in items {
-                            if truthy(&self.call_function(&f, vec![x.clone()])?) {
-                                out.push(x);
-                            }
-                        }
-                        Ok(Value::List(out))
-                    }
-                    _ => {
-                        // reduce: 3 args means an explicit initial value;
-                        // 2 args on an empty list is an error (host text).
-                        let (mut acc, rest) = if vals.len() == 3 {
-                            (vals[2].clone(), items)
-                        } else if items.is_empty() {
-                            return Err(RuntimeError::new(
-                                "reduce() of empty list with no initial value",
-                                line,
-                            ));
-                        } else {
-                            let mut it = items.into_iter();
-                            (it.next().unwrap(), it.collect::<Vec<_>>())
-                        };
-                        for x in rest {
-                            acc = self.call_function(&f, vec![acc, x])?;
-                        }
-                        Ok(acc)
-                    }
-                }
+            match &vals[0] {
+                Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
+                Value::List(l) => Ok(Value::Int(l.len() as i64)),
+                other => Err(RuntimeError::new(
+                    format!("len() expects string or list, got {}", type_name(other)),
+                    line,
+                )),
             }
-            "keys" => {
-                if vals.len() != 1 {
-                    return Err(RuntimeError::new(
-                        format!("keys() takes 1-1 arguments, got {}", vals.len()),
-                        line,
-                    ));
-                }
-                match &vals[0] {
-                    Value::Map(m) => Ok(Value::List(
-                        m.iter().map(|(k, _)| Value::Str(k.clone())).collect(),
-                    )),
-                    other => Err(RuntimeError::new(
-                        format!("keys() expects a map, got {}", stringify(other)),
-                        line,
-                    )),
-                }
+        }
+        "num" => {
+            if vals.len() != 1 {
+                return Err(RuntimeError::new(
+                    format!("num() takes 1-1 arguments, got {}", vals.len()),
+                    line,
+                ));
             }
-            "sort" => {
-                if vals.len() != 1 {
-                    return Err(RuntimeError::new(
-                        format!("sort() takes 1-1 arguments, got {}", vals.len()),
-                        line,
-                    ));
-                }
-                let items = match &vals[0] {
-                    Value::List(l) => l.clone(),
-                    other => {
-                        return Err(RuntimeError::new(
-                            format!("sort() expects a list, got {}", stringify(other)),
-                            line,
-                        ))
+            match &vals[0] {
+                Value::Int(_) | Value::Float(_) => Ok(vals[0].clone()),
+                Value::Str(s) => {
+                    if let Ok(i) = s.trim().parse::<i64>() {
+                        return Ok(Value::Int(i));
                     }
-                };
-                let all_numbers = !items.is_empty()
-                    && items.iter().all(|x| matches!(x, Value::Int(_) | Value::Float(_)));
-                let all_strings = !items.is_empty()
-                    && items.iter().all(|x| matches!(x, Value::Str(_)));
-                if all_numbers {
-                    // Stable numeric sort across int/float, like Python's
-                    // sorted() on a homogeneous numeric list.
-                    let mut sorted = items;
-                    sorted.sort_by(|a, b| {
-                        as_number(a)
-                            .unwrap()
-                            .partial_cmp(&as_number(b).unwrap())
-                            .unwrap()
-                    });
-                    Ok(Value::List(sorted))
-                } else if all_strings {
-                    let mut sorted = items;
-                    sorted.sort_by(|a, b| match (a, b) {
-                        (Value::Str(x), Value::Str(y)) => x.cmp(y),
-                        _ => std::cmp::Ordering::Equal,
-                    });
-                    Ok(Value::List(sorted))
-                } else if items.is_empty() {
-                    Ok(Value::List(Vec::new()))
-                } else {
+                    if let Ok(f) = s.trim().parse::<f64>() {
+                        return Ok(Value::Float(f));
+                    }
                     Err(RuntimeError::new(
-                        "sort() needs a list of numbers or a list of strings",
+                        format!("num(): cannot parse '{}'", s),
                         line,
                     ))
                 }
+                other => Err(RuntimeError::new(
+                    format!("num(): cannot parse '{}'", stringify(other)),
+                    line,
+                )),
             }
-            "range" => {
-                if !(1..=3).contains(&vals.len()) {
+        }
+        "error" => {
+            if vals.len() != 1 {
+                return Err(RuntimeError::new(
+                    format!("error() takes 1-1 arguments, got {}", vals.len()),
+                    line,
+                ));
+            }
+            Err(RuntimeError::new(stringify(&vals[0]), line))
+        }
+        "map" | "filter" | "reduce" => {
+            let (min_args, max_args) = if name == "reduce" { (2, 3) } else { (2, 2) };
+            if !(min_args <= vals.len() && vals.len() <= max_args) {
+                return Err(RuntimeError::new(
+                    format!(
+                        "{}() takes {}-{} arguments, got {}",
+                        name,
+                        min_args,
+                        max_args,
+                        vals.len()
+                    ),
+                    line,
+                ));
+            }
+            // Host _check_hof: function first, then list, each
+            // reported with stringify() of the actual value.
+            let fn_val = vals[0].clone();
+            let list_val = vals[1].clone();
+            let f = match &fn_val {
+                Value::Fn(f) => f.clone(),
+                other => {
                     return Err(RuntimeError::new(
-                        format!("range() takes 1-3 arguments, got {}", vals.len()),
+                        format!(
+                            "{}() expects a function as first argument, got {}",
+                            name,
+                            stringify(other)
+                        ),
                         line,
-                    ));
+                    ))
                 }
-                // Host: every argument must be a whole number (booleans
-                // are not numbers here); non-integral floats refused too.
-                let mut nums = Vec::new();
-                for v in &vals {
-                    match v {
-                        Value::Int(i) => nums.push(*i as f64),
-                        Value::Float(f) if f.fract() == 0.0 => nums.push(*f),
-                        _ => {
-                            return Err(RuntimeError::new(
-                                "range() wants whole numbers",
-                                line,
-                            ))
+            };
+            let items = match &list_val {
+                Value::List(l) => l.clone(),
+                other => {
+                    return Err(RuntimeError::new(
+                        format!(
+                            "{}() expects a list, got {}",
+                            name,
+                            stringify(other)
+                        ),
+                        line,
+                    ))
+                }
+            };
+            match name {
+                "map" => {
+                    let mut out = Vec::new();
+                    for x in items {
+                        out.push(invoke(&f, vec![x])?);
+                    }
+                    Ok(Value::List(out))
+                }
+                "filter" => {
+                    let mut out = Vec::new();
+                    for x in items {
+                        if truthy(&invoke(&f, vec![x.clone()])?) {
+                            out.push(x);
                         }
                     }
+                    Ok(Value::List(out))
                 }
-                let (start, stop, step) = match nums.len() {
-                    1 => (0.0, nums[0], 1.0),
-                    2 => (nums[0], nums[1], 1.0),
-                    _ => (nums[0], nums[1], nums[2]),
-                };
-                if step == 0.0 {
-                    // The host's Python range() raises an uncaught
-                    // ValueError here; the native engine reports it as a
-                    // normal bruh error instead (recorded divergence).
-                    return Err(RuntimeError::new(
-                        "range() step cannot be zero",
-                        line,
-                    ));
-                }
-                let mut out = Vec::new();
-                if step > 0.0 {
-                    let mut i = start;
-                    while i < stop {
-                        out.push(Value::Int(i as i64));
-                        i += step;
+                _ => {
+                    // reduce: 3 args means an explicit initial value;
+                    // 2 args on an empty list is an error (host text).
+                    let (mut acc, rest) = if vals.len() == 3 {
+                        (vals[2].clone(), items)
+                    } else if items.is_empty() {
+                        return Err(RuntimeError::new(
+                            "reduce() of empty list with no initial value",
+                            line,
+                        ));
+                    } else {
+                        let mut it = items.into_iter();
+                        (it.next().unwrap(), it.collect::<Vec<_>>())
+                    };
+                    for x in rest {
+                        acc = invoke(&f, vec![acc, x])?;
                     }
-                } else {
-                    let mut i = start;
-                    while i > stop {
-                        out.push(Value::Int(i as i64));
-                        i += step;
-                    }
+                    Ok(acc)
                 }
-                Ok(Value::List(out))
             }
-            _ => {
-                // Builtins take precedence, then user functions; a
-                // non-function binding under the same name is skipped
-                // and the search continues outward (host semantics).
-                if let Some(f) = self.lookup_fn(name) {
-                    return self.call_function(&f, vals);
+        }
+        "keys" => {
+            if vals.len() != 1 {
+                return Err(RuntimeError::new(
+                    format!("keys() takes 1-1 arguments, got {}", vals.len()),
+                    line,
+                ));
+            }
+            match &vals[0] {
+                Value::Map(m) => Ok(Value::List(
+                    m.iter().map(|(k, _)| Value::Str(k.clone())).collect(),
+                )),
+                other => Err(RuntimeError::new(
+                    format!("keys() expects a map, got {}", stringify(other)),
+                    line,
+                )),
+            }
+        }
+        "sort" => {
+            if vals.len() != 1 {
+                return Err(RuntimeError::new(
+                    format!("sort() takes 1-1 arguments, got {}", vals.len()),
+                    line,
+                ));
+            }
+            let items = match &vals[0] {
+                Value::List(l) => l.clone(),
+                other => {
+                    return Err(RuntimeError::new(
+                        format!("sort() expects a list, got {}", stringify(other)),
+                        line,
+                    ))
                 }
+            };
+            let all_numbers = !items.is_empty()
+                && items.iter().all(|x| matches!(x, Value::Int(_) | Value::Float(_)));
+            let all_strings = !items.is_empty() && items.iter().all(|x| matches!(x, Value::Str(_)));
+            if all_numbers {
+                // Stable numeric sort across int/float, like Python's
+                // sorted() on a homogeneous numeric list.
+                let mut sorted = items;
+                sorted.sort_by(|a, b| {
+                    as_number(a)
+                        .unwrap()
+                        .partial_cmp(&as_number(b).unwrap())
+                        .unwrap()
+                });
+                Ok(Value::List(sorted))
+            } else if all_strings {
+                let mut sorted = items;
+                sorted.sort_by(|a, b| match (a, b) {
+                    (Value::Str(x), Value::Str(y)) => x.cmp(y),
+                    _ => std::cmp::Ordering::Equal,
+                });
+                Ok(Value::List(sorted))
+            } else if items.is_empty() {
+                Ok(Value::List(Vec::new()))
+            } else {
                 Err(RuntimeError::new(
-                    format!("unknown function or capability '{}'", name),
+                    "sort() needs a list of numbers or a list of strings",
                     line,
                 ))
             }
         }
+        "range" => {
+            if !(1..=3).contains(&vals.len()) {
+                return Err(RuntimeError::new(
+                    format!("range() takes 1-3 arguments, got {}", vals.len()),
+                    line,
+                ));
+            }
+            // Host: every argument must be a whole number (booleans
+            // are not numbers here); non-integral floats refused too.
+            let mut nums = Vec::new();
+            for v in &vals {
+                match v {
+                    Value::Int(i) => nums.push(*i as f64),
+                    Value::Float(f) if f.fract() == 0.0 => nums.push(*f),
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "range() wants whole numbers",
+                            line,
+                        ))
+                    }
+                }
+            }
+            let (start, stop, step) = match nums.len() {
+                1 => (0.0, nums[0], 1.0),
+                2 => (nums[0], nums[1], 1.0),
+                _ => (nums[0], nums[1], nums[2]),
+            };
+            if step == 0.0 {
+                // The host's Python range() raises an uncaught
+                // ValueError here; the native engine reports it as a
+                // normal bruh error instead (recorded divergence).
+                return Err(RuntimeError::new(
+                    "range() step cannot be zero",
+                    line,
+                ));
+            }
+            let mut out = Vec::new();
+            if step > 0.0 {
+                let mut i = start;
+                while i < stop {
+                    out.push(Value::Int(i as i64));
+                    i += step;
+                }
+            } else {
+                let mut i = start;
+                while i > stop {
+                    out.push(Value::Int(i as i64));
+                    i += step;
+                }
+            }
+            Ok(Value::List(out))
+        }
+        _ => unreachable!("call_builtin called for non-builtin '{}'", name),
     }
 }
-
 fn left_lt(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => x < y,
@@ -1808,15 +1870,44 @@ fn arith(left: &Value, right: &Value, op: &str, line: usize) -> Result<Value, Ru
 // ---------------------------------------------------------------------------
 
 fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
-    if args.len() != 1 {
-        eprintln!("usage: bruh <program.bru>");
+    // Flags first (order-independent), then exactly one program path.
+    // Default execution stays the AST engine (IR-1 debug tier); --vm
+    // selects the bytecode VM (IR-2), --budget N enables VM-enforced
+    // instruction budgets (native-only; the host has no budget).
+    let mut use_vm = false;
+    let mut budget: Option<u64> = None;
+    let mut rest: Vec<String> = Vec::new();
+    let raw: Vec<String> = env::args().skip(1).collect();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == "--vm" {
+            use_vm = true;
+        } else if raw[i] == "--budget" {
+            if i + 1 >= raw.len() {
+                eprintln!("usage: bruh [--vm] [--budget N] <program.bru>");
+                exit(2);
+            }
+            match raw[i + 1].parse::<u64>() {
+                Ok(n) => budget = Some(n),
+                Err(_) => {
+                    eprintln!("Error: --budget wants a non-negative integer");
+                    exit(2);
+                }
+            }
+            i += 1;
+        } else {
+            rest.push(raw[i].clone());
+        }
+        i += 1;
+    }
+    if rest.len() != 1 {
+        eprintln!("usage: bruh [--vm] [--budget N] <program.bru>");
         exit(2);
     }
-    let src = match fs::read_to_string(&args[0]) {
+    let src = match fs::read_to_string(&rest[0]) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("Error: cannot read {}: {}", args[0], e);
+            eprintln!("Error: cannot read {}: {}", rest[0], e);
             exit(2);
         }
     };
@@ -1834,10 +1925,18 @@ fn main() {
             exit(1);
         }
     };
-    let mut engine = Engine::new();
     // Host errors stringify as "line N: <message>" (BruhError carries a
     // line), and RuntimeError's Display mirrors that, so the differential
     // harness compares error text byte-for-byte.
+    if use_vm {
+        let mut engine = vm::Vm::new(budget);
+        if let Err(err) = engine.run_program(&stmts) {
+            eprintln!("Error: {}", err);
+            exit(1);
+        }
+        exit(0);
+    }
+    let mut engine = Engine::new();
     if let Err(err) = engine.run_program(&stmts) {
         eprintln!("Error: {}", err);
         exit(1);

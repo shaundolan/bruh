@@ -2,8 +2,10 @@
 
 The Python implementation is the behavioral oracle for the migration
 (docs/native-spec.md, oracle rule). For every fixture this script runs
-the program twice - once through the Python Interpreter, once through
-the native bruh.exe - and requires byte-identical stdout.
+the program three ways - once through the Python Interpreter, once
+through the native bruh.exe AST engine, and once through the native
+bytecode VM tier (--vm) - and requires all three outputs to be
+byte-identical.
 
 Python appears here only as test tooling, never in the production
 chain. Usage:
@@ -70,11 +72,17 @@ def host_run(path):
     return "ok", "\n".join(interp.output)
 
 
-def native_run(exe, path):
-    """Run a fixture through bruh.exe. Returns (status, text)."""
-    proc = subprocess.run(
-        [exe, path], capture_output=True, text=True, encoding="utf-8"
-    )
+def native_run(exe, path, vm=False):
+    """Run a fixture through bruh.exe. Returns (status, text).
+
+    vm=True selects the bytecode VM tier (--vm); the default exercises
+    the AST-walking engine.
+    """
+    argv = [exe]
+    if vm:
+        argv.append("--vm")
+    argv.append(path)
+    proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8")
     if proc.returncode == 0:
         return "ok", proc.stdout.strip("\n")
     return "error", (proc.stderr or proc.stdout).strip()
@@ -93,19 +101,21 @@ def main():
     for path in FIXTURES:
         name = os.path.relpath(path, ROOT).replace(os.sep, "/")
         host_status, host_text = host_run(path)
-        nat_status, nat_text = native_run(exe, path)
-        # Error fixtures pass when both engines fail with identical
-        # status and text; success fixtures require both to succeed.
-        if host_status == nat_status and host_text == nat_text:
+        ast_status, ast_text = native_run(exe, path)
+        vm_status, vm_text = native_run(exe, path, vm=True)
+        # Error fixtures pass when all three engines fail with identical
+        # status and text; success fixtures require all three to succeed.
+        if host_status == ast_status == vm_status and host_text == ast_text == vm_text:
             print("PASS  %s" % name)
         else:
             failures += 1
             print("FAIL  %s" % name)
             print("  host status=%s output=%r" % (host_status, host_text))
-            print("  native status=%s output=%r" % (nat_status, nat_text))
+            print("  ast  status=%s output=%r" % (ast_status, ast_text))
+            print("  vm   status=%s output=%r" % (vm_status, vm_text))
 
     total = len(FIXTURES)
-    print("%d/%d fixtures byte-identical" % (total - failures, total))
+    print("%d/%d fixtures byte-identical across host/ast/vm" % (total - failures, total))
     return 0 if failures == 0 else 1
 
 

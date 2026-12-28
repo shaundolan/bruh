@@ -393,9 +393,9 @@ bruh/
 tests/
   golden/
     protocol_pairs.json  golden request/response pairs for the agent protocol
-  test_bruh.py      201 tests: lexer, parser, semantics, agentic features, protocol,
-                    checkpoints, receipt store, calculator apps, thick client,
-                    web bridge, self-hosting
+  test_bruh.py      207 tests: lexer, parser, semantics, agentic features, protocol,
+                    checkpoints, receipt store, calculator apps, repair driver,
+                    thick client, web bridge, self-hosting
   test_web.py       21 tests: web session manager, HTTP bridge, steering worker
                     (concurrency, reset, dead child, idle eviction, fast input)
   conformance/
@@ -411,6 +411,10 @@ examples/
   helpers.bru       module loaded via use "helpers.bru"
   reconcile/        flagship handoff example (queue item 06): one goal, two
                     candidates, one committed write, across two fresh processes
+  repair/           calculator regression-repair example (queue item 08): a
+                    regression injected into the engine source string, candidate
+                    patches scored on diagnostic/preservation/held-out sequences,
+                    acceptance kept as a separate recorded decision
 docs/
   agent-roadmap.md  post-v0.3 implementation brief and queue
   session-notes.md  newest-first work-session notes
@@ -442,6 +446,9 @@ python tests\test_web.py
 
 REM dual-engine conformance: 24 fixtures on host + bruh0 (exit 1 on mismatch)
 python tests\conformance\run_conformance.py
+
+REM calculator regression-repair experiment (expected output in expected-trace.md)
+python examples\repair\driver.py trace
 
 REM a single test class
 python -m unittest tests.test_bruh.TestSelfHosted -v

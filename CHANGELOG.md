@@ -134,6 +134,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   agents/goals, `use`, empty-list falsiness) and bruh0-only features (index
   assignment) explicitly. Errors are compared after stripping `Error:` and
   `line N:` prefixes.
+- Calculator regression-repair experiment (queue item 08): `examples/repair/`
+  injects a documented regression into the `apps/calc.bru` source string
+  (the canonical file is never modified) and scores candidate patches against
+  three sequence groups — diagnostic (the reported failure), preservation
+  (fixtures a repair must not break) and held-out. A patch is approved only
+  when it fixes the diagnostics, preserves every fixture and passes the
+  held-out sequences; the bundled `backspace_patch` demonstrates why a
+  held-out score alone is not a verdict (3/3 held-out, yet rejected).
+  `driver.py` offers `diagnose` / `propose` / `score` / `accept` / `trace`;
+  agents can supply patches via `propose NAME --patch FILE`; acceptance is a
+  separate decision recorded under `state/` and promotion to the canonical
+  engine is out of scope. Expected output is committed as
+  `examples/repair/expected-trace.md`.
 
 ### Fixed
 

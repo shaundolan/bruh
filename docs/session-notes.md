@@ -4,6 +4,50 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## Calculator regression-repair experiment (2026-12-28)
+
+- **Completed:** queue item 08, part 3 — the second example domain at
+  `examples/repair/` (code commit 11df697). A documented regression
+  (`regression.json`, find/replace on the `apps/calc.bru` source string; the
+  canonical file is never touched) makes `press()` stop replacing a leading
+  `"0"`, so `press(0); press(5)` shows `'05'`. `driver.py` offers
+  `diagnose` / `propose NAME [--patch FILE]` / `score NAME` / `accept NAME` /
+  `trace`. Three bundled candidates: `restore_zero_check` (approved),
+  `numeric_press` (fixes diagnostics, breaks `floats` `'30'` and held-out
+  `zero_decimal` `'5'`), `backspace_patch` (passes all 3 held-out yet
+  rejected: 0/2 diagnostics, breaks the `backspace` fixture). Verdict
+  requires all of: fixes diagnostics, preserves fixtures, passes held-out.
+  `accept` is a separate decision written only to `state/` (gitignored);
+  promotion to the canonical engine is out of scope. Anchors must occur
+  exactly once or the driver fails loudly; agent-supplied patches validated
+  the same way as bundled ones.
+- **Probe first:** `_probe_tmp.py` verified all three anchor strings occur
+  exactly once, `num('1.')→1`, `num('0.')→0`, `num('05')→5`, and the full
+  12-sequence × 4-variant matrix before any fixture was written.
+- **Assumption challenged (the old miss, caught again):** I predicted
+  `zero_arithmetic` would show `'710'` under the regression; the canonical
+  engine actually shows `'10'` in every variant — the fresh-flag path starts
+  the second operand over and `num()` ignores leading zeros, so arithmetic
+  stays correct while only the display regresses. The held-out fixture now
+  encodes the observed truth and doubles as the lesson that held-out scoring
+  alone cannot see this bug.
+- **Checks:** `driver.py trace` deterministic, committed as
+  `expected-trace.md`; guardrails verified (`--patch` with a non-unique
+  anchor → loud failure; unknown candidate → candidate list; `score` without
+  `propose` → loud failure; `apps/calc.bru` byte-identical throughout).
+  `python tests\test_bruh.py` Ran 207 OK (6 new `TestRepairDriver` tests,
+  suite total 201→207); `python tests\test_web.py` Ran 21 OK;
+  `python tests\conformance\run_conformance.py` 24/24 (RESULT line green).
+- **Unresolved issue:** none new. The external review harness remains
+  auxiliary and unlocatable in this environment; no roadmap checkbox depends
+  on it and its path stays out of committed content.
+- **Smallest next runnable experiment:** queue item 08 part 4 — draft the
+  small language proposal for constructs that actually helped (both examples
+  now exist), prefer contextual keywords, specify grammar/name binding/
+  evaluation order/failure propagation/effect boundaries/keyword migration,
+  and implement one construct at a time across lexer, parser, runtime,
+  inspection and tests. Proposed syntax must not be advertised as runnable.
+
 ## Conformance suite + selfhost status fix (2026-12-28)
 
 - **Completed:** queue item 08, parts 1 and 2. Part 1: `selfhost/run.py`

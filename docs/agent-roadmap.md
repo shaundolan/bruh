@@ -377,6 +377,48 @@ increment 5, and the differential harness now requires
 19/19 fixtures three-way byte-identical with deterministic
 snapshot files across paired runs.
 
+### 16 | Language parity with the conformance suite | platform
+
+The native runtime must reproduce the host interpreter's observable
+semantics byte-for-byte, not just on happy paths. Parity is measured
+with the differential harness: every fixture must produce identical
+stdout and stderr across the Python host, the native AST walker and
+the native VM, with deterministic snapshots where applicable.
+
+Increments so far:
+
+- [x] Increment 1: probe-driven parity. Probed the oracle operand by
+  operand and found five gaps in the native core: booleans were
+  rejected from equality, ordering and unary minus even though the
+  host's `isinstance(x, (int, float))` gate admits them (`true == 1`,
+  `true < 10`, `-true` are all host behavior); float rendering
+  diverged on `nan`, `inf` and tiny magnitudes; and error messages
+  used double-quoted operator reprs where the host's `{op!r}` gives
+  single quotes. All five fixed in the shared evaluation core so both
+  native tiers inherit them: a `cmp_number` comparison gate, a
+  hand-rolled Python-style float renderer (zero dependencies kept),
+  bool-aware unary minus, and exact error wording. Arithmetic gates
+  deliberately keep rejecting booleans, matching the host. Pinned
+  probe-first, then locked in three new differential fixtures
+  (`comparison_semantics`, `float_rendering`, `error_compare_mixed`);
+  the harness now runs 22 fixtures three-way byte-identical with
+  deterministic snapshots. The spec's equality section was corrected
+  to match the oracle: NaN never compares equal to anything,
+  including itself.
+- [ ] Increment 2: port `describe` and `audit` natively. These need
+  introspection state carried through both tiers; roadmap 359-360
+  still lists them unported and they remain the next parity frontier
+  ahead of the native agent runtime (queue 17).
+
+**Exit**: every conformance-relevant semantic the native runtime
+claims is pinned by a fixture, the differential harness stays green
+across host, AST and VM tiers, and no parity claim rests on untested
+assumption.
+
+**Status**: in progress - increment 1 complete (22/22 fixtures,
+five parity fixes, probes and fixtures committed); `describe`/`audit`
+still unported pending increment 2.
+
 ## How to decide whether bruh is earning its place
 
 Run the same invoice and calculator tasks with three approaches. Use a small standard-library Python implementation, v0.3 with an external coordinator, and the experimental bruh runner. Hold the model, task prompt, input fixtures, checker, permissions, budget and interruption point constant. Give each agent only the artifacts produced by its approach. Count the coordinator and manifest as part of the implementation.

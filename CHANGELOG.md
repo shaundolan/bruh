@@ -17,6 +17,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   side predates them (`legacy_tolerated_fields` names them); the
   default stays strict and value drift on carried fields is always
   reported. Replay prints the tolerated fields explicitly.
+- Native parity with the host interpreter (queue 16, increment 1):
+  booleans now participate in equality, ordering and unary minus in
+  both native tiers, matching the host's numeric type gate
+  (`true == 1`, `true < 10`, `-true` all hold); arithmetic still
+  rejects them, exactly as the host does. Float rendering matches
+  Python on `nan`, `inf` and tiny magnitudes via a hand-rolled
+  renderer (zero dependencies preserved), and comparison/arithmetic
+  error messages now use the host's single-quoted operator repr.
+  Pinned probe-first and locked in three new differential fixtures;
+  the harness now runs 22/22 fixtures byte-identical across
+  host, native AST and native VM tiers with deterministic snapshots.
 - Structured checker verdicts in experiments (queue 06b): a checker
   returning `{"verdict": False, ...}` was previously counted as a pass,
   because a nonempty dict is truthy in Python. Checker results now go

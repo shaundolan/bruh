@@ -142,10 +142,14 @@ behavioral spec, moved into the VM:
 `==` is structural for `nil`, `bool`, numbers (int/float compare
 numerically across tags), strings, lists (element-wise, order
 sensitive), and maps (key set and per-key values, order
-insensitive). `==` on `fn` and `host-opaque` is identity. NaN
-equals only itself. These rules are transcribed from the host's
-comparison behavior and pinned fixture-by-fixture before queue 16
-parity work begins.
+insensitive). `==` on `fn` and `host-opaque` is identity. Booleans
+participate numerically in equality and ordering (`true == 1` holds,
+`true < 10` holds) even though arithmetic rejects them. NaN never
+compares equal to anything, including itself: `n == n` is false for
+every NaN. These rules are transcribed from the host's comparison
+behavior and pinned fixture-by-fixture by the queue 16 parity work
+(`native/fixtures/comparison_semantics.bru` and
+`native/fixtures/float_rendering.bru`).
 
 ### 2.6 Determinism (clause EX-6)
 

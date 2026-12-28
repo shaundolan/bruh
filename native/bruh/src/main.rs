@@ -148,6 +148,20 @@ fn is_number(v: &Value) -> bool {
     matches!(v, Value::Int(_) | Value::Float(_))
 }
 
+// Comparison-only numeric view: the host's ordering gates use
+// isinstance(x, (int, float)), and Python bools ARE ints, so true/false
+// participate in ordering and cross-type equality. Arithmetic gates keep
+// rejecting bools (the host rejects them explicitly), so this helper is
+// deliberately NOT used by the arithmetic paths.
+fn cmp_number(v: &Value) -> Option<f64> {
+    match v {
+        Value::Int(i) => Some(*i as f64),
+        Value::Float(f) => Some(*f),
+        Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        _ => None,
+    }
+}
+
 // EX-1: falsy is exactly null, false, 0, 0.0, "", [], {}.
 fn truthy(v: &Value) -> bool {
     match v {
@@ -172,10 +186,14 @@ fn stringify(v: &Value) -> String {
         Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
         Value::Int(i) => format!("{}", i),
         Value::Float(f) => {
-            if f.is_finite() && f.fract() == 0.0 && f.abs() < 9.2e18 {
+            if f.is_nan() {
+                "nan".to_string()
+            } else if f.is_infinite() {
+                format!("{}", f) // Rust Display already yields "inf"/"-inf"
+            } else if f.fract() == 0.0 && f.abs() < 9.2e18 {
                 format!("{}", *f as i64)
             } else {
-                format!("{}", f)
+                py_float_str(*f)
             }
         }
         Value::Str(s) => s.clone(),
@@ -194,14 +212,46 @@ fn stringify(v: &Value) -> String {
     }
 }
 
+// Python-style float rendering for non-integral floats: shortest
+// round-trip digits, scientific notation when the decimal exponent is
+// below -4 (1e-10, 1.5e-08), fixed notation otherwise (0.0001).
+// Hand-rolled: the crate stays dependency-free.
+fn py_float_str(f: f64) -> String {
+    let sign = if f < 0.0 { "-" } else { "" };
+    let e = format!("{:e}", f.abs());
+    let (mant, exp) = e.split_once('e').expect("exponent format");
+    let exp: i32 = exp.parse().expect("exponent digits");
+    let digits: String = mant.chars().filter(|c| *c != '.').collect();
+    if exp < -4 {
+        let mut out = String::new();
+        out.push_str(&digits[..1]);
+        if digits.len() > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        out.push_str(&format!(
+            "e{}{:02}",
+            if exp < 0 { "-" } else { "+" },
+            exp.abs()
+        ));
+        format!("{}{}", sign, out)
+    } else {
+        // Rust Display is fixed-notation shortest-round-trip here, which
+        // matches Python's fixed-notation repr for exponents >= -4.
+        format!("{}{}", sign, format!("{}", f.abs()))
+    }
+}
+
 // EX-5: structural equality. Numbers compare across int/float.
 // Functions compare by identity, like the host's object equality.
 fn eq_values(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Null, Value::Null) => true,
         (Value::Bool(x), Value::Bool(y)) => x == y,
-        (x, y) if is_number(x) && is_number(y) => {
-            let (xf, yf) = (as_number(x).unwrap(), as_number(y).unwrap());
+        // The host compares with raw Python equality, where bool is an
+        // int subclass: true == 1 and false == 0.0 hold host-side.
+        (x, y) if cmp_number(x).is_some() && cmp_number(y).is_some() => {
+            let (xf, yf) = (cmp_number(x).unwrap(), cmp_number(y).unwrap());
             xf == yf
         }
         (Value::Str(x), Value::Str(y)) => x == y,
@@ -1446,11 +1496,12 @@ fn binary_op(op: &str, left: Value, right: Value, line: usize) -> Result<Value, 
     if op == "<" || op == "<=" || op == ">" || op == ">=" {
         match (&left, &right) {
             (Value::Str(_), Value::Str(_)) => {}
-            (x, y) if is_number(x) && is_number(y) => {}
+            (x, y) if cmp_number(x).is_some() && cmp_number(y).is_some() => {}
             _ => {
                 return Err(RuntimeError::new(
                     format!(
-                        "comparison {:?} needs two numbers or two strings, got {} and {}",
+                        // Single quotes mirror the host's Python {op!r} repr.
+                        "comparison '{}' needs two numbers or two strings, got {} and {}",
                         op,
                         stringify(&left),
                         stringify(&right)
@@ -1497,7 +1548,7 @@ fn binary_op(op: &str, left: Value, right: Value, line: usize) -> Result<Value, 
             let bad = if !is_number(&left) { &left } else { &right };
             return Err(RuntimeError::new(
                 format!(
-                    "operator {:?} expects numbers, got {}",
+                    "operator '{}' expects numbers, got {}",
                     op,
                     stringify(bad)
                 ),
@@ -1507,13 +1558,18 @@ fn binary_op(op: &str, left: Value, right: Value, line: usize) -> Result<Value, 
         return arith(&left, &right, op, line);
     }
     Err(RuntimeError::new(
-        format!("unknown operator {:?}", op),
+        format!("unknown operator '{}'", op),
         line,
     ))
 }
 
 fn unary_op(op: &str, v: Value, line: usize) -> Result<Value, RuntimeError> {
     if op == "-" {
+        // The host accepts bools (isinstance(True, (int, float)) holds),
+        // so -true is the integer -1, not an error.
+        if let Value::Bool(b) = v {
+            return Ok(Value::Int(if b { -1 } else { 0 }));
+        }
         match as_number(&v) {
             Some(n) => Ok(match v {
                 Value::Int(_) => Value::Int(-(n as i64)),
@@ -1822,7 +1878,9 @@ fn call_builtin(
 fn left_lt(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => x < y,
-        (x, y) if is_number(x) && is_number(y) => as_number(x).unwrap() < as_number(y).unwrap(),
+        (x, y) if cmp_number(x).is_some() && cmp_number(y).is_some() => {
+            cmp_number(x).unwrap() < cmp_number(y).unwrap()
+        }
         _ => false,
     }
 }
@@ -1830,7 +1888,9 @@ fn left_lt(a: &Value, b: &Value) -> bool {
 fn left_gt(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => x > y,
-        (x, y) if is_number(x) && is_number(y) => as_number(x).unwrap() > as_number(y).unwrap(),
+        (x, y) if cmp_number(x).is_some() && cmp_number(y).is_some() => {
+            cmp_number(x).unwrap() > cmp_number(y).unwrap()
+        }
         _ => false,
     }
 }
@@ -1866,7 +1926,7 @@ fn arith(left: &Value, right: &Value, op: &str, line: usize) -> Result<Value, Ru
         "+" => lf + rf,
         "-" => lf - rf,
         "*" => lf * rf,
-        other => return Err(RuntimeError::new(format!("unknown operator {:?}", other), line)),
+        other => return Err(RuntimeError::new(format!("unknown operator '{}'", other), line)),
     };
     if both_int {
         Ok(Value::Int(v as i64))

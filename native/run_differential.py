@@ -47,6 +47,11 @@ FIXTURES = [
     os.path.join(ROOT, "tests", "conformance", "fixtures", "try_fallback.bru"),
     os.path.join(ROOT, "tests", "conformance", "fixtures", "error_builtin.bru"),
     os.path.join(ROOT, "native", "fixtures", "stage2_representation.bru"),
+    # Queue-16 parity fixtures: host-vs-native comparisons, equality and
+    # float rendering pinned probe-by-probe before these landed.
+    os.path.join(ROOT, "native", "fixtures", "comparison_semantics.bru"),
+    os.path.join(ROOT, "native", "fixtures", "float_rendering.bru"),
+    os.path.join(ROOT, "native", "fixtures", "error_compare_mixed.bru"),
 ]
 
 

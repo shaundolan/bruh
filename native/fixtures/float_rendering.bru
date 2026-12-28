@@ -1,0 +1,23 @@
+# Queue-16 parity: float rendering pinned against the host oracle.
+# NaN renders lowercase, infinities as inf/-inf, integral floats as
+# integers, and non-integral floats follow Python repr (scientific
+# notation below 1e-4).
+print(1 / 2)
+print(4 / 2)
+print(str(2.5))
+print(str(1.0))
+print(num("nan"))
+let n = num("nan")
+print(n == n)
+print(num("inf"))
+print(num("-inf"))
+print(num("1e-10"))
+print(num("1.5e-8"))
+print(num("0.0001"))
+print(num("1e-5"))
+print(num("1e-4"))
+print(num("3.14159"))
+print(num("123.456"))
+print(0.1 + 0.2)
+print(7 % 3)
+print(0 - 5)

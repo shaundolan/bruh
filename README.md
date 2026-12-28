@@ -220,12 +220,23 @@ zero UI code, and two completely different clients drive the *same file*:
 - **Website** (`apps/web/`) — a zero-dependency Python server that spawns one
   `python -m bruh.repl agent` subprocess per browser session. The browser
   computes nothing; every button is a JSON line across the wire to the engine.
+  Sessions whose id starts with `steer` are routed instead to
+  `apps/web/steering_worker.py`, which imports the same flagship reconcile
+  example driver the CLI runs — the browser and the command line are the
+  same experiment.
 
 The website is the impactful demo: it renders the engine's own `describe()`
 (intents, goals, capabilities as tags), shows the **live audit trail**, and has
 an *escalate* button that attempts `capability filesystem` — bruh denies it
 (not in the host registry) and the denial appears in the audit trail. A
 calculator that can testify about itself, on demand.
+
+The same page carries a second card, **flagship experiment: reconcile**, a
+human steering view over the flagship example: run a trial, see why 3200 was
+rejected (the explanation is derived from the run), resume from the checkpoint,
+replay every recorded attempt, and explicitly commit the verified 2000 write
+with its receipt. Trial, resume, replay and commit are separate decisions; a
+reset discards stale responses and no write is ever auto-resent.
 
 Run them:
 
@@ -385,6 +396,8 @@ tests/
   test_bruh.py      198 tests: lexer, parser, semantics, agentic features, protocol,
                     checkpoints, receipt store, calculator apps, thick client,
                     web bridge, self-hosting
+  test_web.py       21 tests: web session manager, HTTP bridge, steering worker
+                    (concurrency, reset, dead child, idle eviction, fast input)
 examples/
   assistant.bru     agent + intents + capabilities + goals + maps + audit
   helpers.bru       module loaded via use "helpers.bru"
@@ -397,8 +410,12 @@ docs/
 apps/
   calc.bru          calculator ENGINE in pure bruh (zero UI, capability-gated)
   thick_client.py   tkinter thick client driving calc.bru in-process
-  web/server.py     zero-dep HTTP bridge: browser -> bruh agent protocol
+  web/server.py     zero-dep HTTP bridge: browser -> bruh agent protocol, bounded
+                    and hardened; routes steer* sessions to the steering worker
   web/index.html    website calculator: describe()/audit() panels + live escalation demo
+  web/steering_worker.py
+                    JSON-lines worker hosting the flagship reconcile experiment:
+                    status / trial / resume / replay / commit / reset
 selfhost/
   bruh0.bru         a bruh interpreter (lexer + parser + evaluator) written in bruh
   demo.bru          target program run by bruh0 (recursion, loops, strings, lists)
@@ -413,6 +430,7 @@ set PYTHONPATH=%CD%
 
 REM full test suite (all must pass, zero failures)
 python tests\test_bruh.py
+python tests\test_web.py
 
 REM a single test class
 python -m unittest tests.test_bruh.TestSelfHosted -v
@@ -425,8 +443,8 @@ Ground rules that keep bruh honest:
 
 - **Zero dependencies.** The language, its tools, and all demos must run on a
   stock Python 3.8+ install.
-- **Every feature gets tests.** If it isn't covered by `tests/test_bruh.py`,
-  it doesn't exist.
+- **Every feature gets tests.** If it isn't covered by `tests/test_bruh.py`
+  or `tests/test_web.py`, it doesn't exist.
 - **The audit trail is not optional.** Capability denials and grants are
   recorded by the interpreter itself; no code path may disable it.
 - **Self-hosting is the direction of travel.** New language features should

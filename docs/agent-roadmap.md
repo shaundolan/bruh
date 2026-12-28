@@ -141,10 +141,10 @@ In this sketch, require is a hard input check. An assumption is a testable predi
 
 ### 07 • Let a human see and steer the experiment
 
-- [ ] Preserve the calculator demo and add a separate local experiment view. Show goal, active assumption, rejected result, evidence, proposed write and pending decision. Provide trial, resume, replay and explicit commit actions. Keep calculations and verdicts in bruh and its checker.
-- [ ] In apps/web/server.py separate the demo's allowed actions from general-purpose agent input. Keep loopback binding. Validate request shape and size before creating a session. Bound concurrent sessions, idle lifetime and response time. Serialize reset and send for each session. Avoid holding the global lock while waiting for a child.
-- [ ] On timeout close and reap the child, mark the session interrupted and offer resume from the last checkpoint. Do not automatically resend a write. In apps/web/index.html order fast successive actions and ignore stale responses after reset.
-- [ ] Test concurrent sessions, reset during an outstanding request, dead child, idle eviction, repeated shutdown and fast calculator input. Use a fake clock and controlled child for deterministic tests.
+- [x] Preserve the calculator demo and add a separate local experiment view. Show goal, active assumption, rejected result, evidence, proposed write and pending decision. Provide trial, resume, replay and explicit commit actions. Keep calculations and verdicts in bruh and its checker.
+- [x] In apps/web/server.py separate the demo's allowed actions from general-purpose agent input. Keep loopback binding. Validate request shape and size before creating a session. Bound concurrent sessions, idle lifetime and response time. Serialize reset and send for each session. Avoid holding the global lock while waiting for a child.
+- [x] On timeout close and reap the child, mark the session interrupted and offer resume from the last checkpoint. Do not automatically resend a write. In apps/web/index.html order fast successive actions and ignore stale responses after reset.
+- [x] Test concurrent sessions, reset during an outstanding request, dead child, idle eviction, repeated shutdown and fast calculator input. Use a fake clock and controlled child for deterministic tests.
 
 **Exit**: a human can identify why 3200 was rejected and decide whether to save 2000. Closing the server leaves no worker or listening socket behind.
 

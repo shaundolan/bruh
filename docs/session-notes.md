@@ -4,6 +4,62 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## Web steering view (2026-12-28)
+
+- **Completed:** queue item 07 - a human can see and steer the flagship
+  experiment from the browser. `apps/web/steering_worker.py` is a new
+  JSON-lines worker that imports the same `examples/reconcile` driver the CLI
+  runs (browser and command line are one experiment); it answers `status`,
+  `trial`, `resume`, `replay`, `commit`, `reset`, keeps checkpoint/session/
+  receipt state under a per-worker directory, and refuses a commit until a
+  verified result exists in the session. `apps/web/server.py` was hardened:
+  bounded request body (64 KiB), bounded sessions (8), validated session ids
+  and request shape before any session exists, idle sweep with LRU eviction,
+  a send timeout that closes and reaps the child and offers resume, an
+  injectable-clock `SessionManager` replacing the old `SESSIONS` globals, and
+  a deterministic shutdown that leaves no worker or listening socket behind.
+  `apps/web/index.html` gained a separate steering card (calculator untouched:
+  the diff is 190 insertions, 0 deletions) that orders actions per session,
+  discards stale responses after reset, escapes every dynamic string, and
+  never auto-resents a write.
+
+- **Files changed:** `apps/web/steering_worker.py` (new),
+  `apps/web/server.py` (rewritten), `apps/web/index.html` (steering card
+  appended), `tests/test_web.py` (new, 21 tests), `tests/test_bruh.py`
+  (`TestWebBridge.tearDownClass` moved to the manager API), `.gitignore`
+  (`apps/web/state/`), README, CHANGELOG, roadmap.
+
+- **Checks and results:** `python tests\test_web.py` -> Ran 21 tests, OK.
+  `python tests\test_bruh.py` -> Ran 198 tests, OK. External review script
+  -> Ran 12 tests, OK. Manual HTTP smoke through the real server on port 0:
+  12/12 - static routes, calculator `2+2==4`, and the full steering sequence
+  (status lists the candidates -> trial rejected 3200 with the derived
+  explanation -> resume accepted, verified 2000 -> commit receipt
+  `{"verified_total": 2000}` -> replay reports no differences and an unchanged
+  store -> reset -> fresh status). After shutdown, zero lingering worker
+  processes. The roadmap-07 exit criterion - a human can identify why 3200
+  was rejected and decide whether to save 2000, and closing the server leaves
+  nothing behind - was demonstrated at HTTP level. Suite total: 219.
+
+- **Assumption challenged:** the first smoke run failed two assertions and
+  both times the probe was wrong, not the server: the rows-fixture outcome is
+  `rejected` (not a made-up `invalid_input`), and a lingering-worker count
+  came from the probe forgetting `manager.shutdown_all()` before
+  `server_close()` - the real `main()` already does both. Second challenge:
+  a suspected mojibake in `index.html` turned out to be cp1252 console
+  rendering only; the file was always valid UTF-8 and its glyphs were left
+  untouched.
+
+- **Unresolved:** none for this item. The steering view covers the two
+  bundled fixtures only; a third fixture would need a manifest entry and a
+  worker change, not a new mechanism.
+
+- **Smallest next runnable experiment:** queue item 08, first fix -
+  `selfhost/run.py` should report success from the `bru_run` return status,
+  not from pattern-matching printed text; test that a program which
+  successfully prints `Error: example` counts as a success, a real failure
+  counts as failure, and the interpreter can be reused after a failure.
+
 ## Review hardening, derived explanations and the trust model (2026-12-28)
 
 - **Completed:** an independent review of the 06a/06b work surfaced five

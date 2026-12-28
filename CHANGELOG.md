@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Web steering view (queue item 07): `apps/web/index.html` carries a separate
+  **flagship experiment: reconcile** card, and `apps/web/steering_worker.py`
+  is a JSON-lines worker that imports the same example driver the CLI runs,
+  so the browser and the command line are the same experiment. Worker
+  actions: `status`, `trial`, `resume`, `replay`, `commit`, `reset`. A human
+  can see the goal, the candidate readings, the rejected 3200 with a derived
+  explanation, the pending decision, and explicitly commit the verified 2000
+  write with its receipt. Trial, resume, replay and commit are separate
+  decisions; a reset discards stale responses; a write is never auto-resent.
+  Worker state lives under gitignored `apps/web/state/`.
+- `tests/test_web.py`: 21 tests covering the session manager, HTTP bridge and
+  steering worker - concurrent sessions, reset during an outstanding request,
+  dead child, idle eviction with a fake clock, repeated shutdown, fast
+  sequential input ordering, and the full trial/resume/replay/commit sequence.
 - Trust model document (`docs/trust-model.md`): codifies the design
   assumption that every program author could be actively dishonest.
   Classifies every statement an agent program can make (claimed /
@@ -138,6 +152,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `apps/web/server.py` hardened (queue item 07): request bodies are bounded
+  to 64 KiB, concurrent sessions to 8, idle lifetime to 900s, and a send
+  timeout closes and reaps the child. The module-level `SESSIONS` /
+  `SESSIONS_LOCK` globals are replaced by an injectable `SessionManager`
+  (injectable clock, idle sweep, LRU eviction); the global lock is never
+  held while waiting for a child. Shutdown is deterministic - all child
+  sessions are closed and reaped and the listening socket closed - so
+  stopping the server leaves no worker or socket behind. `TestWebBridge`
+  in `tests/test_bruh.py` updated to the new manager API.
 - The agent protocol now validates requests up front: `eval` and `run`
   require a string `source` field, `goal` requires a string `name` field, and
   `cmd` must be a string. Violations return an error reply and execute

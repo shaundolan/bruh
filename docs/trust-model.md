@@ -131,7 +131,9 @@ being logged.
    by the host and always sees the original input. A candidate is never
    its own judge; a failing checker is an error, never a pass; and a
    nonempty checker result with a negative verdict must never count as
-   success through truthiness.
+   success through truthiness (now enforced: `_checker_verdict`
+   honors an explicit `{"verdict": False}` as a rejection,
+   regression-pinned).
 5. **The audit originates outside the program.** The in-process
    `audit()` is a useful record, but by itself it is a claim by the
    logged subject. Durable evidence must be written by the monitor —

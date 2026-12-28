@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Structured checker verdicts in experiments (queue 06b): a checker
+  returning `{"verdict": False, ...}` was previously counted as a pass,
+  because a nonempty dict is truthy in Python. Checker results now go
+  through `_checker_verdict`: a mapping with an explicit `verdict` key
+  is honored as structured, while bare truthy/falsy checkers behave
+  exactly as before. Regression tests: 3 `TestExperimentRunner` tests
+  (structured rejection, structured acceptance, backward-compatible
+  bare rejection).
+
 ### Added
 
 - Hostile-input hardening regressions (queue 09, item 5): probes ran

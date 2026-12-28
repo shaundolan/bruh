@@ -6,6 +6,17 @@ next runnable experiment. New entries are prepended.
 
 ## Queue 09 begins: tamper-evident audit trail (2026-12-28)
 
+- **Completed (06b, same session):** structured checker verdicts.
+  `experiments.py` read the checker's return through bare `bool()`, so
+  a nonempty dict `{"verdict": False, ...}` counted as a pass — a
+  checker explicitly saying no was silently upgraded to verified. Fix:
+  `_checker_verdict` honors a mapping with an explicit `verdict` key;
+  bare truthy/falsy checkers keep exact prior behavior (commit 30d65c4,
+  code+tests). Regressions: 3 `TestExperimentRunner` tests
+  (structured rejection, structured acceptance, bare rejection).
+  Checks: test_bruh 277 OK, test_web 21 OK, conformance 24/24. Docs
+  commit follows.
+
 - **Completed (item 5, same session):** hostile-input hardening.
   Probe first, tests second: 5000-deep nested parens/brackets,
   unterminated strings, trailing garbage, NUL bytes, 1 MB literals,

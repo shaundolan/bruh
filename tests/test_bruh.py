@@ -609,6 +609,127 @@ class TestAuditTrail(unittest.TestCase):
         self.assertEqual(interp.audit_log[0]["event"], "goal_run")
 
 
+class TestTamperEvidentTrail(unittest.TestCase):
+    """Queue 09 item 1: the monitor-written, hash-chained audit trail."""
+
+    def _trail_and_interp(self, tmpdir):
+        import os
+        from bruh.auditlog import AuditTrail
+        path = os.path.join(tmpdir, "trail.jsonl")
+        trail = AuditTrail(path)
+        interp = Interpreter(default_registry(), audit_trail=trail)
+        return trail, interp, path
+
+    def test_trail_verifies_after_hostile_run(self):
+        import tempfile
+        from bruh.auditlog import verify_trail
+        with tempfile.TemporaryDirectory() as tmpdir:
+            trail, interp, path = self._trail_and_interp(tmpdir)
+            try:
+                interp.run_source("capability hacker_tool")
+            except BruhError:
+                pass
+            interp.run_source('capability reverse\nprint(reverse("abc"))\n'
+                              'goal "g" { print("hi") }\n')
+            interp.run_goal("g")
+            ok, detail = verify_trail(path)
+            events = [r["event"] for r in trail._records]
+            trail.close()  # release the handle before the temp dir is removed
+            self.assertTrue(ok, detail)
+            self.assertIn("capability_denied", events)
+            self.assertIn("capability_granted", events)
+            self.assertIn("goal_run", events)
+
+    def test_trail_detects_edited_record(self):
+        import os
+        import tempfile
+        from bruh.auditlog import verify_trail
+        with tempfile.TemporaryDirectory() as tmpdir:
+            trail, interp, path = self._trail_and_interp(tmpdir)
+            interp.run_source('goal "g" { print("hi") }\n')
+            interp.run_goal("g")
+            interp.run_source('capability reverse\nreverse("x")\n')
+            trail.close()
+            with open(path, "r", encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+            # a forger edits one event without recomputing the chain
+            edited = json.loads(lines[-1])
+            edited["event"] = "capability_granted"
+            lines[-1] = json.dumps(edited, sort_keys=True,
+                                   separators=(",", ":"))
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+            ok, reason = verify_trail(path)
+            self.assertFalse(ok)
+            self.assertIn("hash does not match", reason)
+
+    def test_trail_detects_deleted_record(self):
+        import os
+        import tempfile
+        from bruh.auditlog import verify_trail
+        with tempfile.TemporaryDirectory() as tmpdir:
+            trail, interp, path = self._trail_and_interp(tmpdir)
+            interp.run_source('goal "g" { print("hi") }\n')
+            interp.run_goal("g")
+            interp.run_source('capability reverse\nreverse("x")\n')
+            trail.close()
+            with open(path, "r", encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+            del lines[0]  # drop the first record; seq and chain must break
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+            ok, reason = verify_trail(path)
+            self.assertFalse(ok)
+            self.assertTrue("seq" in reason or "prev_hash" in reason, reason)
+
+    def test_trail_detects_forged_append(self):
+        import os
+        import tempfile
+        from bruh.auditlog import verify_trail
+        with tempfile.TemporaryDirectory() as tmpdir:
+            trail, interp, path = self._trail_and_interp(tmpdir)
+            interp.run_source('goal "g" { print("hi") }\n')
+            interp.run_goal("g")
+            trail.close()
+            with open(path, "r", encoding="utf-8") as fh:
+                last = json.loads(fh.read().splitlines()[-1])
+            # A forger who knows the chain links a forged record honestly
+            # (right seq, right prev_hash) but cannot forge the sha256 of
+            # a record they did not write. That is exactly what we test.
+            forged = {"seq": last["seq"] + 1, "event": "capability_granted",
+                      "name": "reverse", "line": 0,
+                      "prev_hash": last["hash"], "hash": "0" * 64}
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(forged, sort_keys=True,
+                                    separators=(",", ":")) + "\n")
+            ok, reason = verify_trail(path)
+            self.assertFalse(ok)
+            self.assertIn("hash does not match", reason)
+
+    def test_trail_resumes_chain_after_reopen(self):
+        import os
+        import tempfile
+        from bruh.auditlog import AuditTrail, verify_trail
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "trail.jsonl")
+            with AuditTrail(path) as trail:
+                trail.record("goal_run", "g")
+            with AuditTrail(path) as trail:
+                trail.record("capability_call", "reverse")
+            ok, count = verify_trail(path)
+            self.assertTrue(ok)
+            self.assertEqual(count, 2)
+
+    def test_program_has_no_route_to_the_trail(self):
+        # The shipped language has no file, network or subprocess builtin,
+        # and no builtin exposes the trail; audit() hands out copies only.
+        interp = Interpreter(default_registry())
+        forbidden = {"open", "write", "file", "trail", "auditlog",
+                     "append", "os", "sys", "subprocess", "exec_file"}
+        self.assertEqual(forbidden & set(interp.builtins), set())
+        self.assertIsNone(interp.audit_trail)
+
+
 class TestModules(unittest.TestCase):
     def test_use_relative_file(self):
         import os

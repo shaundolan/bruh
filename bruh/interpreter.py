@@ -94,9 +94,12 @@ def stringify(value):
 
 
 class Interpreter:
-    def __init__(self, capability_registry=None):
+    def __init__(self, capability_registry=None, audit_trail=None):
         self.globals = Env()
         self.capability_registry = capability_registry or {}
+        # Optional host-supplied tamper-evident trail (bruh.auditlog).
+        # The monitor writes it; no bruh syntax or builtin can reach it.
+        self.audit_trail = audit_trail
         self.granted_capabilities = []   # in declaration order
         self.intents = []                # collected intent strings
         self.agents = []                 # collected agent names
@@ -133,6 +136,11 @@ class Interpreter:
         entry = {"event": event, "name": name, "line": line}
         entry.update(extra)
         self.audit_log.append(entry)
+        if self.audit_trail is not None:
+            # Mirror to the monitor's durable trail. In-process entries are
+            # records kept by the logged subject; the trail is the record
+            # kept by the monitor (trust model §4-V).
+            self.audit_trail.record(event, name, line, **extra)
 
     # -- builtins ---------------------------------------------------------
     def _install_builtins(self):

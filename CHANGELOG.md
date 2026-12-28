@@ -28,6 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Queue 14 spec: `docs/native-spec.md` pins the native design
+  in numbered clauses - tagged values with no shape-based
+  dispatch (VR), truthiness, error taxonomy, status
+  propagation and determinism (EX), a bytecode instruction
+  inventory and snapshot contract (IR), and capability,
+  audit and budget enforcement at the VM boundary (AU). Each
+  measured stage-two bootstrap failure is assigned to a
+  preventing clause; `bruh0.bru` stays as-is and its
+  divergences are recorded as known gaps for queue 15's
+  differential run.
 - Queue 14 opened: native architecture proposal
   (`docs/native-architecture.md`). Complete independence from
   Python is now an explicit objective: a measured inventory of

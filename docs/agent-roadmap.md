@@ -308,8 +308,11 @@ dependency inventory, native runtime/compiler evaluation, trusted
 core boundary, migration strategy (queues 14-22), and measurable
 conformance requirements.
 
-- [ ] Specify value representation, execution semantics,
-  bytecode/IR, and authority boundaries. Inputs include the
+- [x] Specify value representation, execution semantics,
+  bytecode/IR, and authority boundaries: `docs/native-spec.md`
+  lands the clauses (VR/EX/IR/AU prefixes), assigns every
+  measured stage-two failure to a preventing clause, and lists
+  the differential tests queue 15 must run. Inputs included the
   measured second-stage bootstrap failure: at stage two,
   `print(6 * 7)` works, but `is_map_shape` in `bruh0.bru` checks
   structure instead of the parse-time tag, so a plain list of

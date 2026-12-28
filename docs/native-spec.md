@@ -1,0 +1,273 @@
+# Queue 14 spec | Value representation, execution semantics, bytecode, authority
+
+Status: specification, not implementation. Nothing in this document is
+runnable. It is the successor to `docs/native-architecture.md` and
+satisfies queue 14's exit criterion: a specification against which
+queue 15 (a native bootstrap runtime) can be built and differentially
+tested.
+
+Oracle rule: where this document is silent or ambiguous, the Python
+implementation at the queue-14 commit is the semantic authority, and
+the 330-test suite plus the 24-fixture conformance runner are the
+behavioral contract. The spec pins clauses; the oracle pins details;
+neither may be changed to make the other pass.
+
+## 1. Value representation
+
+### 1.1 Tagged values (clause VR-1)
+
+Every runtime value carries a tag. The native value is a
+discriminated union, never a structural guess:
+
+| Tag | Payload | Notes |
+| --- | --- | --- |
+| `nil` | - | The only null. `null` in source. |
+| `bool` | true/false | Distinct from integers. No 0/1 coercion at the boundary. |
+| `int` | arbitrary-precision integer | Overflow is an error, never silent wrap. |
+| `float` | IEEE-754 double | NaN never compares equal to itself; equality clauses below pin this. |
+| `string` | immutable UTF-8 sequence | Indexing/length are code-point based, matching host behavior. |
+| `list` | ordered sequence of values | Mutable. |
+| `map` | insertion-ordered map, string keys only | Mutable. Key insertion order is part of observable behavior (`str()`, iteration). |
+| `fn` | closure: code ref + captured environment | First-class, matching the escaping-closure fixture. |
+| `host-opaque` | registry handle | Capability functions that return host handles; not introspectable, not serializable. |
+
+### 1.2 No shape-based type dispatch (clause VR-2)
+
+Type tests and type-dependent behavior read the tag, never the shape.
+This clause exists because of the measured stage-two failure:
+`bruh0.bru` tags maps at parse time (`["map", pairs]`) but
+`is_map_shape` (line 519) dispatches on structure, so a plain list of
+`[string, value]` pairs is misread as a map and numeric indexing of it
+errors (`line 713: map keys must be strings, got 0`). Under VR-2 that
+program prints `[a, 1]`, matching the host.
+
+Corollaries:
+
+- **VR-2a**: An empty list is never a map. The documented
+  empty-list/empty-map ambiguity (`bruh0.bru` lines 511-518) is
+  extinct by construction, not by documentation.
+- **VR-2b**: Map keys are `string`-tagged only, enforced at map
+  construction with a typed error carrying the offending tag, not by
+  string conversion.
+
+### 1.3 Serialization fidelity (clause VR-3)
+
+The wire format (used by checkpoints, the agent protocol, and
+execution snapshots) is tag-preserving:
+
+- JSON remains the transport, with maps as objects and lists as
+  arrays. Tag information is carried by JSON's own type system
+  (`null`, `true/false`, number, string, array, object); `int` vs
+  `float` is carried by an explicit marker only where the oracle
+  distinguishes them (currently nowhere in checkpoint values, so the
+  marker is reserved, not used).
+- **VR-3a**: `str(map)` renders `{key: value, ...}` in insertion
+  order, identical to the host. The stage-two divergence
+  (`str({"a": 1})` printing `[[a, 1]]`) is a VR-3a violation and is
+  pinned as a differential test.
+- **VR-3b**: Round-trip property: for every value the checkpoint
+  schema accepts, `decode(encode(v))` equals `v` under the equality
+  clauses of section 2.5. The existing `compare_attempts`
+  strict/legacy-tolerant discipline carries over to snapshot
+  comparison.
+
+### 1.4 Identity and mutation (clause VR-4)
+
+Lists and maps are reference values: two names bound to the same list
+observe each other's mutation, exactly as the host's Python lists and
+dicts do today. `fn` values compare by identity, never by structure
+(structural comparison of closures is undefined and must error, not
+guess).
+
+## 2. Execution semantics
+
+### 2.1 Truthiness (clause EX-1)
+
+Pinned to the host's `truthy()` (`bruh/interpreter.py`): falsy is
+exactly `null`, `false`, `0`, `0.0`, `""`, `[]`, `{}`. Everything
+else, including `fn` and `host-opaque`, is truthy. The
+`truthiness_empty_list` conformance fixture is the differential test;
+bruh0's current divergence from this rule stays pinned until a
+bruh0-side fix lands (the language-proposal section 5 decision
+stands: change bruh0 to the host rule, never the reverse).
+
+### 2.2 Errors and failure status (clause EX-2)
+
+Errors are typed, carry a source line, and propagate to the nearest
+handler; there is no third path:
+
+- **EX-2a**: Every evaluation entry point returns a status. A failed
+  program never presents as success at any nesting level. The stage-two
+  finding - outer `bru_run` reporting `done` while the inner program
+  failed - is the named violation this clause prohibits. The native
+  equivalent of `bru_run` must return a structured result
+  (`{status, output, error}`) and the runner must check it; the
+  conformance gate in `docs/native-architecture.md` section 7 makes
+  "failure status is never swallowed" a measurable requirement.
+- **EX-2b**: Error taxonomy is closed and machine-readable:
+  `syntax`, `name`, `arity`, `type` (including map-key and index
+  errors), `effect-denied`, `budget`, `recursion`, `serialization`.
+  Human-readable messages remain, but classification is a field, not
+  a substring of prose. The current host error strings are the
+  initial message corpus; classifications map from them.
+- **EX-2c**: `error(...)` raised in user code produces a `type`
+  (application) error with the user's line number; it is
+  indistinguishable in shape from engine errors except in
+  classification, so `try`/`fallback` semantics do not depend on the
+  error's origin.
+
+### 2.3 Evaluation order (clause EX-3)
+
+Left-to-right, once each, for: binary operands, call arguments, map
+literal keys and values (pinned by language-proposal section 4), and
+list literal elements. No lazy evaluation, no short-circuit beyond
+the existing `and`/`or` short-circuiting fixture. Function call
+arguments are evaluated before the callee body begins.
+
+### 2.4 Recursion and budgets (clause EX-4)
+
+The Python implementation's two-phase recursion handling is the
+behavioral spec, moved into the VM:
+
+- Call depth and instruction count are VM counters, not host-stack
+  accidents. Hitting a limit raises a `recursion` or `budget`
+  classified error with a machine-readable record (mirroring the
+  `recursion_exhausted` attempt record in `bruh/experiments.py`).
+- Limits are set by the caller (host) per execution, never by the
+  program. A program cannot raise its own budget. This is the
+  budget-enforcement design the architecture doc promises agents.
+
+### 2.5 Equality (clause EX-5)
+
+`==` is structural for `nil`, `bool`, numbers (int/float compare
+numerically across tags), strings, lists (element-wise, order
+sensitive), and maps (key set and per-key values, order
+insensitive). `==` on `fn` and `host-opaque` is identity. NaN
+equals only itself. These rules are transcribed from the host's
+comparison behavior and pinned fixture-by-fixture before queue 16
+parity work begins.
+
+### 2.6 Determinism (clause EX-6)
+
+Same input program, same initial state, same capability grants, same
+budget: identical output, identical error, identical audit trail.
+No hash-order iteration anywhere (map order is insertion order, VR-1).
+This is what makes `replay` and checkpoint comparison sound at the
+native tier - the same contract queue 06/12/13 established for the
+Python host.
+
+## 3. Bytecode and IR
+
+### 3.1 Layering (clause IR-1)
+
+Three layers, each independently testable:
+
+1. **AST**: the parser's output, kept as a debuggable tier
+   (AST-walk execution mode) so the Python tree-walker and the native
+   VM can be compared instruction-region by instruction-region.
+2. **Bytecode**: a stack-machine instruction set over tagged values.
+   Instructions are typed-neutral (operands carry tags); type checks
+   are explicit `check`/`jump-if-fails` instructions so the VM core
+   never dispatches on structure.
+3. **IR**: a linearized form for future AOT compilation (queue 21).
+   Bytecode is the only backend queue 15 must implement; the IR is
+   specified enough to not paint queue 21 into a corner (SSA-friendly,
+   explicit capability-check nodes), not implemented.
+
+### 3.2 Instruction set sketch (clause IR-2)
+
+Minimal for queue 15: `load-const`, `load-name`, `store-name`,
+`pop`, `dup`, arithmetic/comparison ops (typed), `make-list`,
+`make-map`, `index-get` (typed: list-index vs map-key are distinct
+instructions - no runtime shape probing), `index-set`, `call`,
+`return`, `jump`, `jump-if-falsy`, `try-begin`/`try-end` (handler
+table, matching `try`/`fallback` semantics), `check-capability`,
+`tick` (budget counter). The exact encoding is queue 15's choice;
+the instruction *inventory* is this spec's contract because it is
+what the conformance fixtures exercise.
+
+### 3.3 Snapshots (clause IR-3)
+
+An execution snapshot captures: instruction pointer, call stack,
+value stack, variable environments, VM counters, and capability
+grant state - serializable under VR-3. Snapshots are the native
+foundation for `replay` and for the experiment runner's checkpoint
+semantics; the schema-1/2 checkpoint work (queue 12/PR #1) is the
+template for what must round-trip.
+
+## 4. Authority boundary clauses
+
+### 4.1 Capability enforcement (clause AU-1)
+
+- **AU-1a**: A capability check happens at the call boundary, in the
+  VM, before any effect-bearing instruction executes. Two-sided,
+  matching the shipped gate: the name must exist in the registry
+  *and* be declared before use in the program.
+- **AU-1b**: The registry is owned by the embedder (host), never by
+  the program. An empty registry must fail program load - the
+  existing two-sided-gate tests are the behavioral spec and get
+  native equivalents.
+- **AU-1c**: `host-opaque` values (VR-1) cannot be forged,
+  introspected, or serialized; they can only be obtained by calling
+  a granted capability.
+
+### 4.2 Audit and evidence (clause AU-2)
+
+Every effect-bearing call appends an audit record before the effect
+runs (append-only log, same contract as `bruh/auditlog.py`):
+capability name, argument digest, budget state, timestamp source,
+result class. Audit writes cannot be suppressed by program code.
+
+### 4.3 Budgets (clause AU-3)
+
+Budgets are checked by the VM at `tick` and at capability-call
+boundaries: instruction count, call depth, wall-clock (host-supplied
+monotonic source), and per-capability quotas. Exhaustion produces a
+classified `budget` error plus a machine-readable record - the same
+evidence shape the experiment runner already emits for `exhausted`
+attempts.
+
+### 4.4 Isolation tiers (clause AU-4)
+
+The trusted core provides process-level isolation only. Sandbox
+enforcement beyond capabilities (OS isolation, taint tracking,
+information-flow) stays out of scope, recorded as open in
+`docs/trust-model.md` - the honest-scope discipline carries into the
+native design: state what is enforced, never imply more.
+
+## 5. Stage-two failure assignments
+
+Each measured finding from `docs/native-architecture.md` section 3 is
+assigned to the clause that prevents it in the native design:
+
+| Finding | Prevented by | Differential test |
+| --- | --- | --- |
+| `[["a", 1]]` indexed numerically errors (`line 713`) | VR-1, VR-2 (`index-get` split by tag, IR-2) | conformance fixture `lists` + new pair-list fixture |
+| `str({"a": 1})` prints `[[a, 1]]` | VR-3a | new map-render fixture; host prints `{a: 1}` |
+| Empty list vacuously map-shaped | VR-2a | new empty-container fixture |
+| `bru_run` reports `done` on inner failure | EX-2a | nesting-level status test at every bootstrap stage |
+| Error text is the only classification | EX-2b | every fixture asserts classification, not just message |
+
+## 6. What this spec deliberately does not fix
+
+- **bruh0 stays as-is** (a reference artifact of the migration). Its
+  `is_map_shape` ambiguity is documented and pinned, not patched
+  mid-migration: patching bruh0 now would change a reference artifact
+  while the native design that supersedes it is unspecified. The
+  first queue-15 differential run will treat every bruh0 divergence
+  above as a known, recorded gap.
+- **No standard library** is specified here; collections beyond the
+  builtins are queue 19, behind AU-1.
+- **Concurrency** is unspecified; deterministic single-threaded
+  execution (EX-6) comes first, because replay and snapshot semantics
+  must be sound before threads exist.
+
+## 7. Exit check
+
+Queue 14 exits when: this document is committed (done), the roadmap
+section reflects it, and queue 15 can be started without inventing
+any semantic decision that this spec leaves open. The open decisions
+are explicitly queue 15's: bytecode encoding, memory management
+strategy, and the native toolchain language for the tiers above the
+core (architecture doc section 4 recommends a Rust core; the
+recommendation is not binding on encoding choices).

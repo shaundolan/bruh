@@ -1,0 +1,56 @@
+# Bruh example: agentic assistant
+#
+# This demonstrates the core agentic features:
+#   - agent declaration with intents
+#   - capability granting (safety gate)
+#   - goal blocks (named, auditable work units)
+#   - try-fallback for graceful degradation
+#   - describe() for LLM orchestration
+
+use "helpers.bru"
+
+agent Assistant {
+    intent "help with calculations"
+    intent "remember and recall facts"
+    intent "explain what it did, via the audit trail"
+}
+
+let config = {"agent": "Assistant", "mode": "agentic", "version": "0.3"}
+
+capability remember
+capability recall
+capability sum
+
+goal "compute" {
+    let numbers = [10, 20, 30, 40, 50]
+    let total = sum(numbers)
+    print("Sum of " + str(len(numbers)) + " numbers: " + str(total))
+}
+
+goal "memory" {
+    remember("last_topic", "agentic language design")
+    let topic = recall("last_topic")
+    print("Recalled topic: " + topic)
+}
+
+goal "safe_division" {
+    try {
+        let result = 100 / 0
+        print("Result: " + str(result))
+    } fallback {
+        print("Safe fallback triggered: " + err)
+    }
+}
+
+goal "pipeline" {
+    let data = [1, 2, 3, 4, 5, 6]
+    let evens = filter(is_even, data)
+    let shouted = map(shout, evens)
+    print(config["agent"] + " pipeline: " + str(shouted))
+    print("audit trail has " + str(len(audit())) + " events")
+}
+
+print("=== Bruh Assistant loaded ===")
+print("Available goals: compute, memory, safe_division, pipeline")
+print("")
+print("Run with: python -m bruh.repl run examples/assistant.bru --goal compute")

@@ -1,0 +1,722 @@
+# bruh0.bru — a bruh interpreter, written in bruh.
+#
+# This file tokenizes, parses, and evaluates bruh source code using
+# nothing but bruh itself: lists for tokens and AST nodes, string
+# indexing for the lexer, recursive functions for the parser and the
+# tree-walker. No Python. The Python host's only job is to load this
+# file once (bootstrapping) and then hand it source text.
+#
+# Supported subset (bruh0):
+#   statements: let, assignment (var and index), fn, if/else/else-if,
+#               while, return, bare blocks, expression statements
+#   expressions: numbers, strings, true/false/null, identifiers, list
+#                literals, indexing, calls, unary - / not, * / %,
+#                + -, comparisons, and / or
+#   builtins available to interpreted programs: print, len, str, num, error
+#
+# Known v0 limitations (honest scope):
+#   - function calls get a private frame (params and let-bindings are
+#     saved/restored around the body), so recursion works; but closures
+#     and true lexical nesting of blocks are not implemented yet
+#   - no for-loops, break/continue, maps, or try/fallback in the target
+#   - functions must be defined before first call at top level
+
+# ---------------------------------------------------------------- state ---
+let src = ""
+let pos = 0
+let toks = []
+let tpos = 0
+let vars = []
+let fns = []
+
+# --------------------------------------------------------------- lexer ---
+fn is_dig(c) {
+    return c >= "0" and c <= "9"
+}
+
+fn is_al(c) {
+    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_"
+}
+
+fn is_sp(c) {
+    return c == " " or c == "\t" or c == "\r"
+}
+
+fn tokenize(s) {
+    src = s
+    pos = 0
+    toks = []
+    while pos < len(src) {
+        let c = src[pos]
+        if is_sp(c) {
+            pos = pos + 1
+        } else if c == "\n" or c == ";" {
+            if len(toks) == 0 or toks[len(toks) - 1][0] != "nl" {
+                toks = toks + [["nl", "\n"]]
+            }
+            pos = pos + 1
+            while pos < len(src) and (src[pos] == "\n" or src[pos] == ";") {
+                pos = pos + 1
+            }
+        } else if c == "#" {
+            while pos < len(src) and src[pos] != "\n" {
+                pos = pos + 1
+            }
+        } else if is_dig(c) {
+            let n = ""
+            while pos < len(src) and (is_dig(src[pos]) or src[pos] == ".") {
+                n = n + src[pos]
+                pos = pos + 1
+            }
+            toks = toks + [["num", n]]
+        } else if is_al(c) {
+            let w = ""
+            while pos < len(src) and (is_dig(src[pos]) or is_al(src[pos])) {
+                w = w + src[pos]
+                pos = pos + 1
+            }
+            toks = toks + [["id", w]]
+        } else if c == "\"" {
+            pos = pos + 1
+            let v = ""
+            let closed = false
+            while pos < len(src) and not closed {
+                let ch = src[pos]
+                if ch == "\\" {
+                    pos = pos + 1
+                    if pos >= len(src) {
+                        error("unterminated string")
+                    }
+                    let e2 = src[pos]
+                    if e2 == "n" {
+                        v = v + "\n"
+                    } else if e2 == "t" {
+                        v = v + "\t"
+                    } else {
+                        v = v + e2
+                    }
+                    pos = pos + 1
+                } else if ch == "\"" {
+                    closed = true
+                    pos = pos + 1
+                } else {
+                    v = v + ch
+                    pos = pos + 1
+                }
+            }
+            if not closed {
+                error("unterminated string")
+            }
+            toks = toks + [["str", v]]
+        } else {
+            let two = ""
+            if pos + 1 < len(src) {
+                two = src[pos] + src[pos + 1]
+            }
+            if two == "==" or two == "!=" or two == "<=" or two == ">=" {
+                toks = toks + [["op", two]]
+                pos = pos + 2
+            } else if c == "+" or c == "-" or c == "*" or c == "/" or c == "%" or c == "=" or c == "<" or c == ">" or c == "(" or c == ")" or c == "{" or c == "}" or c == "[" or c == "]" or c == "," or c == ":" {
+                toks = toks + [["op", c]]
+                pos = pos + 1
+            } else {
+                error("unexpected character: " + c)
+            }
+        }
+    }
+    toks = toks + [["eof", ""]]
+    return toks
+}
+
+# --------------------------------------------------------------- parser ---
+fn peek() {
+    return toks[tpos]
+}
+
+fn peek_op(o) {
+    let t = toks[tpos]
+    return t[0] == "op" and t[1] == o
+}
+
+fn peek_id(w) {
+    let t = toks[tpos]
+    return t[0] == "id" and t[1] == w
+}
+
+fn at_end() {
+    return toks[tpos][0] == "eof"
+}
+
+fn eat_op(o) {
+    if not peek_op(o) {
+        error("expected '" + o + "' but found '" + str(toks[tpos][1]) + "'")
+    }
+    let t = toks[tpos]
+    tpos = tpos + 1
+    return t
+}
+
+fn eat_id() {
+    let t = toks[tpos]
+    if t[0] != "id" {
+        error("expected a name but found '" + str(t[1]) + "'")
+    }
+    tpos = tpos + 1
+    return t[1]
+}
+
+fn skip_nls() {
+    while peek()[0] == "nl" {
+        tpos = tpos + 1
+    }
+}
+
+fn parse_program() {
+    let stmts = []
+    skip_nls()
+    while not at_end() {
+        stmts = stmts + [parse_stmt()]
+        skip_nls()
+    }
+    return stmts
+}
+
+fn parse_block() {
+    eat_op("{")
+    skip_nls()
+    let stmts = []
+    while not peek_op("}") {
+        if at_end() {
+            error("unexpected end of program; missing }")
+        }
+        stmts = stmts + [parse_stmt()]
+        skip_nls()
+    }
+    eat_op("}")
+    return stmts
+}
+
+fn parse_stmt() {
+    if peek_id("let") {
+        tpos = tpos + 1
+        let name = eat_id()
+        eat_op("=")
+        return ["let", name, parse_expr()]
+    }
+    if peek_id("fn") {
+        tpos = tpos + 1
+        let name = eat_id()
+        eat_op("(")
+        let params = []
+        if not peek_op(")") {
+            params = params + [eat_id()]
+            while peek_op(",") {
+                tpos = tpos + 1
+                params = params + [eat_id()]
+            }
+        }
+        eat_op(")")
+        return ["fn", name, params, parse_block()]
+    }
+    if peek_id("if") {
+        tpos = tpos + 1
+        let cond = parse_expr()
+        let thn = parse_block()
+        let els = []
+        skip_nls()
+        if peek_id("else") {
+            tpos = tpos + 1
+            els = [parse_stmt()]
+        }
+        return ["if", cond, thn, els]
+    }
+    if peek_id("while") {
+        tpos = tpos + 1
+        let cond = parse_expr()
+        return ["while", cond, parse_block()]
+    }
+    if peek_id("return") {
+        tpos = tpos + 1
+        let t = peek()
+        if t[0] == "nl" or t[0] == "eof" or (t[0] == "op" and t[1] == "}") {
+            return ["return", null]
+        }
+        return ["return", parse_expr()]
+    }
+    if peek_op("{") {
+        return ["block", parse_block()]
+    }
+    let e = parse_expr()
+    if peek_op("=") {
+        tpos = tpos + 1
+        if e[0] == "var" or e[0] == "index" {
+            return ["assign", e, parse_expr()]
+        }
+        error("invalid assignment target")
+    }
+    return ["expr", e]
+}
+
+fn parse_expr() {
+    return parse_or()
+}
+
+fn parse_or() {
+    let l = parse_and()
+    while peek_id("or") {
+        tpos = tpos + 1
+        l = ["bin", "or", l, parse_and()]
+    }
+    return l
+}
+
+fn parse_and() {
+    let l = parse_cmp()
+    while peek_id("and") {
+        tpos = tpos + 1
+        l = ["bin", "and", l, parse_cmp()]
+    }
+    return l
+}
+
+fn parse_cmp() {
+    let l = parse_add()
+    let t = peek()
+    if t[0] == "op" and (t[1] == "==" or t[1] == "!=" or t[1] == "<" or t[1] == "<=" or t[1] == ">" or t[1] == ">=") {
+        tpos = tpos + 1
+        return ["bin", t[1], l, parse_add()]
+    }
+    return l
+}
+
+fn parse_add() {
+    let l = parse_mul()
+    let go = true
+    while go {
+        let t = peek()
+        if t[0] == "op" and (t[1] == "+" or t[1] == "-") {
+            tpos = tpos + 1
+            l = ["bin", t[1], l, parse_mul()]
+        } else {
+            go = false
+        }
+    }
+    return l
+}
+
+fn parse_mul() {
+    let l = parse_unary()
+    let go = true
+    while go {
+        let t = peek()
+        if t[0] == "op" and (t[1] == "*" or t[1] == "/" or t[1] == "%") {
+            tpos = tpos + 1
+            l = ["bin", t[1], l, parse_unary()]
+        } else {
+            go = false
+        }
+    }
+    return l
+}
+
+fn parse_unary() {
+    if peek_op("-") {
+        tpos = tpos + 1
+        return ["un", "-", parse_unary()]
+    }
+    if peek_id("not") {
+        tpos = tpos + 1
+        return ["un", "not", parse_unary()]
+    }
+    return parse_postfix()
+}
+
+fn parse_postfix() {
+    let e = parse_primary()
+    let go = true
+    while go {
+        if peek_op("(") {
+            if e[0] != "var" {
+                error("cannot call a non-function value")
+            }
+            tpos = tpos + 1
+            let args = []
+            if not peek_op(")") {
+                args = args + [parse_expr()]
+                while peek_op(",") {
+                    tpos = tpos + 1
+                    args = args + [parse_expr()]
+                }
+            }
+            eat_op(")")
+            e = ["call", e[1], args]
+        } else if peek_op("[") {
+            tpos = tpos + 1
+            let idx = parse_expr()
+            eat_op("]")
+            e = ["index", e, idx]
+        } else {
+            go = false
+        }
+    }
+    return e
+}
+
+fn parse_primary() {
+    let t = peek()
+    if t[0] == "num" {
+        tpos = tpos + 1
+        return ["num", num(t[1])]
+    }
+    if t[0] == "str" {
+        tpos = tpos + 1
+        return ["str", t[1]]
+    }
+    if t[0] == "id" {
+        if t[1] == "true" {
+            tpos = tpos + 1
+            return ["bool", true]
+        }
+        if t[1] == "false" {
+            tpos = tpos + 1
+            return ["bool", false]
+        }
+        if t[1] == "null" {
+            tpos = tpos + 1
+            return ["null", null]
+        }
+        tpos = tpos + 1
+        return ["var", t[1]]
+    }
+    if peek_op("(") {
+        tpos = tpos + 1
+        let e = parse_expr()
+        eat_op(")")
+        return e
+    }
+    if peek_op("[") {
+        tpos = tpos + 1
+        let items = []
+        if not peek_op("]") {
+            items = items + [parse_expr()]
+            while peek_op(",") {
+                tpos = tpos + 1
+                items = items + [parse_expr()]
+            }
+        }
+        eat_op("]")
+        return ["list", items]
+    }
+    error("unexpected token: " + str(t[1]))
+    return null
+}
+
+# ------------------------------------------------------------ evaluator ---
+# Lists are immutable in the host, so "mutation" rebuilds via vset().
+fn vset(lst, i, val) {
+    let out = []
+    let k = 0
+    while k < len(lst) {
+        if k == i {
+            out = out + [val]
+        } else {
+            out = out + [lst[k]]
+        }
+        k = k + 1
+    }
+    return out
+}
+
+fn gget(name) {
+    let i = len(vars) - 1
+    while i >= 0 {
+        if vars[i][0] == name {
+            return vars[i][1]
+        }
+        i = i - 1
+    }
+    error("undefined variable: " + name)
+    return null
+}
+
+fn gset(name, v) {
+    let i = len(vars) - 1
+    while i >= 0 {
+        if vars[i][0] == name {
+            vars = vset(vars, i, [name, v])
+            return v
+        }
+        i = i - 1
+    }
+    error("cannot assign to undefined variable: " + name)
+    return null
+}
+
+fn gdef(name, v) {
+    vars = vars + [[name, v]]
+    return v
+}
+
+fn find_fn(name) {
+    let i = len(fns) - 1
+    while i >= 0 {
+        if fns[i][0] == name {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+fn is_truthy(v) {
+    if v == null {
+        return false
+    }
+    if v == true {
+        return true
+    }
+    if v == 0 {
+        return false
+    }
+    if v == "" {
+        return false
+    }
+    return true
+}
+
+fn ev(e) {
+    let k = e[0]
+    if k == "num" {
+        return e[1]
+    }
+    if k == "str" {
+        return e[1]
+    }
+    if k == "bool" {
+        return e[1]
+    }
+    if k == "null" {
+        return null
+    }
+    if k == "var" {
+        return gget(e[1])
+    }
+    if k == "list" {
+        let out = []
+        let i = 0
+        while i < len(e[1]) {
+            out = out + [ev(e[1][i])]
+            i = i + 1
+        }
+        return out
+    }
+    if k == "un" {
+        let v = ev(e[2])
+        if e[1] == "-" {
+            return -v
+        }
+        return not is_truthy(v)
+    }
+    if k == "bin" {
+        let op = e[1]
+        if op == "and" {
+            let l = ev(e[2])
+            if not is_truthy(l) {
+                return l
+            }
+            return ev(e[3])
+        }
+        if op == "or" {
+            let l = ev(e[2])
+            if is_truthy(l) {
+                return l
+            }
+            return ev(e[3])
+        }
+        let l = ev(e[2])
+        let r = ev(e[3])
+        if op == "+" {
+            return l + r
+        }
+        if op == "-" {
+            return l - r
+        }
+        if op == "*" {
+            return l * r
+        }
+        if op == "/" {
+            return l / r
+        }
+        if op == "%" {
+            return l % r
+        }
+        if op == "==" {
+            return l == r
+        }
+        if op == "!=" {
+            return l != r
+        }
+        if op == "<" {
+            return l < r
+        }
+        if op == "<=" {
+            return l <= r
+        }
+        if op == ">" {
+            return l > r
+        }
+        if op == ">=" {
+            return l >= r
+        }
+        error("unknown operator: " + op)
+        return null
+    }
+    if k == "index" {
+        return ev(e[1])[ev(e[2])]
+    }
+    if k == "call" {
+        return call_fn(e[1], e[2])
+    }
+    error("bad expression node: " + k)
+    return null
+}
+
+fn call_fn(name, arg_nodes) {
+    let args = []
+    let i = 0
+    while i < len(arg_nodes) {
+        args = args + [ev(arg_nodes[i])]
+        i = i + 1
+    }
+    if name == "print" {
+        if len(args) != 1 {
+            error("print() takes 1 argument")
+        }
+        print(args[0])
+        return null
+    }
+    if name == "len" {
+        return len(args[0])
+    }
+    if name == "str" {
+        return str(args[0])
+    }
+    if name == "num" {
+        return num(args[0])
+    }
+    if name == "error" {
+        error(args[0])
+        return null
+    }
+    let fi = find_fn(name)
+    if fi >= 0 {
+        let f = fns[fi]
+        if len(args) != len(f[1]) {
+            error(name + "() expects " + str(len(f[1])) + " arguments")
+        }
+        # Snapshot the variable table BEFORE binding params, so each call
+        # gets a private frame: parameters and inner let-bindings are
+        # discarded on return. (This makes recursion work; closures
+        # still don't - v0 limit.)
+        let saved_vars = vars
+        let j = 0
+        while j < len(f[1]) {
+            gdef(f[1][j], args[j])
+            j = j + 1
+        }
+        let r = exec_stmts(f[2])
+        vars = saved_vars
+        if r[0] == "ret" {
+            return r[1]
+        }
+        return null
+    }
+    error("unknown function: " + name)
+    return null
+}
+
+fn exec_stmts(stmts) {
+    let i = 0
+    while i < len(stmts) {
+        let r = exec_stmt(stmts[i])
+        if r[0] == "ret" {
+            return r
+        }
+        i = i + 1
+    }
+    return ["ok"]
+}
+
+fn exec_stmt(s) {
+    let k = s[0]
+    if k == "let" {
+        gdef(s[1], ev(s[2]))
+        return ["ok"]
+    }
+    if k == "assign" {
+        let target = s[1]
+        let v = ev(s[2])
+        if target[0] == "var" {
+            gset(target[1], v)
+            return ["ok"]
+        }
+        let holder = gget(target[1][1])
+        gset(target[1][1], vset(holder, ev(target[2]), v))
+        return ["ok"]
+    }
+    if k == "fn" {
+        fns = fns + [[s[1], s[2], s[3]]]
+        return ["ok"]
+    }
+    if k == "if" {
+        if is_truthy(ev(s[1])) {
+            return exec_stmts(s[2])
+        }
+        if len(s[3]) > 0 {
+            return exec_stmts(s[3])
+        }
+        return ["ok"]
+    }
+    if k == "while" {
+        while is_truthy(ev(s[1])) {
+            let r = exec_stmts(s[2])
+            if r[0] == "ret" {
+                return r
+            }
+        }
+        return ["ok"]
+    }
+    if k == "return" {
+        if s[1] == null {
+            return ["ret", null]
+        }
+        return ["ret", ev(s[1])]
+    }
+    if k == "block" {
+        return exec_stmts(s[1])
+    }
+    if k == "expr" {
+        ev(s[1])
+        return ["ok"]
+    }
+    error("bad statement: " + k)
+    return ["ok"]
+}
+
+# ----------------------------------------------------------------- API ----
+# The bootstrap host calls bru_run(source). Everything inside — tokenizing,
+# parsing, evaluating — happens in bruh, in this file.
+fn bru_run(source) {
+    try {
+        tokenize(source)
+        tpos = 0
+        vars = []
+        fns = []
+        let prog = parse_program()
+        exec_stmts(prog)
+        return "done"
+    } fallback {
+        print("Error: " + err)
+        return "error"
+    }
+}

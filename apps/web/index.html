@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>bruh web calculator</title>
+<style>
+  :root { --bg:#101418; --panel:#171d24; --line:#2a3441; --green:#7CFC00;
+          --text:#dfe7ee; --dim:#8899aa; --red:#ff6b6b; --amber:#ffcc66; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font-family:Consolas,Menlo,monospace; }
+  .wrap { max-width:980px; margin:0 auto; padding:24px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  h1 span { color:var(--green); }
+  .sub { color:var(--dim); font-size:12px; margin-bottom:20px; }
+  .cols { display:flex; gap:20px; flex-wrap:wrap; }
+  .card { background:var(--panel); border:1px solid var(--line);
+          border-radius:10px; padding:16px; }
+  .calc { flex:0 0 320px; }
+  .proof { flex:1 1 380px; min-width:340px; }
+  #display { width:100%; text-align:right; font-size:30px; font-weight:bold;
+             color:var(--green); background:#0b0e11; border:1px solid var(--line);
+             border-radius:8px; padding:14px; margin-bottom:12px; min-height:66px;
+             overflow-x:auto; white-space:nowrap; }
+  .grid { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; }
+  button { font-family:inherit; font-size:16px; padding:12px 0; border-radius:8px;
+           border:1px solid var(--line); background:#1f2833; color:var(--text);
+           cursor:pointer; }
+  button:hover { background:#2a3644; }
+  button.op { color:var(--amber); }
+  button.danger { color:var(--red); }
+  button.wide { grid-column:span 2; font-size:12px; }
+  h2 { font-size:13px; color:var(--dim); text-transform:uppercase;
+       letter-spacing:.08em; margin:14px 0 6px; }
+  h2:first-child { margin-top:0; }
+  .tag { display:inline-block; background:#0b0e11; border:1px solid var(--line);
+         border-radius:6px; padding:2px 8px; margin:2px; font-size:12px; }
+  .tag.intent { border-color:#2f5e33; color:#9fe8a5; }
+  .tag.goal { border-color:#5e4d2f; color:var(--amber); }
+  #audit { max-height:260px; overflow-y:auto; font-size:12px; }
+  .ev { border-bottom:1px solid var(--line); padding:3px 0; color:var(--dim); }
+  .ev b { color:var(--text); }
+  .ev.denied b { color:var(--red); }
+  #status { font-size:12px; color:var(--dim); margin-top:10px; }
+  .note { font-size:12px; color:var(--dim); margin-top:10px; line-height:1.5; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>bruh <span>web calculator</span></h1>
+  <div class="sub">no JavaScript math here — every keystroke is a JSON command to a
+    <code>bruh.repl agent</code> process running <code>apps/calc.bru</code></div>
+
+  <div class="cols">
+    <div class="card calc">
+      <div id="display">…</div>
+      <div class="grid" id="pad"></div>
+      <div id="status">connecting…</div>
+    </div>
+
+    <div class="card proof">
+      <h2>describe() — the engine testifies about itself</h2>
+      <div id="describe">loading…</div>
+
+      <h2>Try to make it do something it wasn't granted</h2>
+      <button class="danger" style="width:100%"
+        onclick="escalate()">eval: capability filesystem</button>
+      <div class="note">bruh's gate is two-sided: the program would have to declare
+        <code>capability filesystem</code>, but it only exists if the <b>host
+        registry</b> provides it. Watch the denial land in the audit trail.</div>
+
+      <h2>audit() — append-only, interpreter-enforced</h2>
+      <div id="audit"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const sid = "web-" + Math.random().toString(36).slice(2, 10);
+let grantedCaps = [];
+const $ = (id) => document.getElementById(id);
+
+const BUTTONS = [
+  ["C","reset()","danger"], ["±","negate()",""], ["%","percent()",""], ["⌫","back()",""],
+  ["7","press(7)",""], ["8","press(8)",""], ["9","press(9)",""], ["÷",'set_op("/")',"op"],
+  ["4","press(4)",""], ["5","press(5)",""], ["6","press(6)",""], ["×",'set_op("*")',"op"],
+  ["1","press(1)",""], ["2","press(2)",""], ["3","press(3)",""], ["−",'set_op("-")',"op"],
+  ["0","press(0)",""], [".","dot()",""], ["=","equals()","op"], ["+",  'set_op("+")',"op"],
+  ["M+","m_plus()","wide"], ["MR","m_recall()","wide"],
+  ["goal: 2+2",'goal("compute_2_plus_2")',"wide"], ["goal: 1÷0",'goal("safe_divide_by_zero")',"wide"],
+];
+
+async function api(req) {
+  const r = await fetch("/api", { method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({ sid, req }) });
+  return r.json();
+}
+
+function show(v) { $("display").textContent = (v === undefined || v === null) ? "" : String(v); }
+
+async function press(src) {
+  const resp = await api({ cmd:"eval", source: src });
+  if (!resp.ok) { show(resp.error); return; }
+  show(resp.result !== undefined ? resp.result : (resp.output || []).join("\n"));
+  refreshAudit();
+}
+
+async function goal(name) {
+  const resp = await api({ cmd:"goal", name });
+  show(resp.ok ? (resp.output || []).join("\n") || String(resp.result || "") : resp.error);
+  refreshAudit();
+}
+
+async function escalate() {
+  const resp = await api({ cmd:"eval", source:"capability filesystem" });
+  show(resp.ok ? "?" : "DENIED — " + resp.error);
+  refreshAudit();
+}
+
+async function refreshAudit() {
+  const resp = await api({ cmd:"audit" });
+  if (!resp.ok) return;
+  const events = resp.result || [];
+  $("audit").innerHTML = events.slice(-12).reverse().map(e =>
+    `<div class="ev ${e.event === "capability_denied" ? "denied" : ""}">` +
+    `<b>${e.event}</b> ${e.name || ""} ${e.line ? "(line " + e.line + ")" : ""}</div>`
+  ).join("") || `<div class="ev">no events yet</div>`;
+  $("status").textContent =
+    `capabilities: ${grantedCaps.join(", ") || "none"} · ` +
+    `audit events: ${events.length} · session ${sid}`;
+}
+
+async function boot() {
+  const pad = $("pad");
+  for (const [label, src, cls] of BUTTONS) {
+    const b = document.createElement("button");
+    b.textContent = label;
+    if (cls) b.className = cls;
+    b.onclick = () => src.startsWith("goal(") ? goal(src.slice(6, -2)) : press(src);
+    pad.appendChild(b);
+  }
+  const engine = await (await fetch("/engine")).text();
+  const loaded = await api({ cmd:"run", source: engine });
+  if (!loaded.ok) { show("load failed: " + loaded.error); return; }
+
+  const d = await api({ cmd:"describe" });
+  if (d.ok) {
+    const info = d.result;
+    grantedCaps = info.capabilities || [];
+    $("describe").innerHTML =
+      `<span class="tag">bruh v${info.version}</span>` +
+      (info.agents || []).map(a => `<span class="tag">agent ${a}</span>`).join("") +
+      (info.intents || []).map(i => `<span class="tag intent">${i}</span>`).join("") +
+      (info.goals || []).map(g => `<span class="tag goal">goal ${g}</span>`).join("") +
+      (info.capabilities || []).map(c => `<span class="tag">capability ${c}</span>`).join("");
+  }
+  await refreshAudit();
+  show("0");
+}
+boot();
+</script>
+</body>
+</html>

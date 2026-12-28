@@ -1,0 +1,839 @@
+"""Test suite for the Bruh agentic language.
+
+Run with:  python -m pytest tests/ -v
+       or: python tests/test_bruh.py
+"""
+
+import json
+import unittest
+
+from bruh import BruhError, Interpreter, ParseError, default_registry, run_source, stringify
+from bruh.capabilities import reset_memory
+
+
+class TestLexer(unittest.TestCase):
+    def test_simple_tokens(self):
+        from bruh import tokenize
+        tokens = tokenize('let x = 42')
+        kinds = [(k, v) for k, v, _ in tokens if k != "NEWLINE"]
+        self.assertEqual(kinds[0], ("KW", "let"))
+        self.assertEqual(kinds[1], ("NAME", "x"))
+        self.assertEqual(kinds[2], ("OP", "="))
+        self.assertEqual(kinds[3], ("NUM", 42))
+
+    def test_string_escapes(self):
+        from bruh import tokenize
+        tokens = tokenize(r'"hello\nworld"')
+        self.assertEqual(tokens[0][1], "hello\nworld")
+
+    def test_comments_ignored(self):
+        from bruh import tokenize
+        tokens = tokenize('42 # this is a comment')
+        nums = [v for k, v, _ in tokens if k == "NUM"]
+        self.assertEqual(nums, [42])
+
+    def test_unterminated_string(self):
+        from bruh import LexError, tokenize
+        with self.assertRaises(LexError):
+            tokenize('"unterminated')
+
+
+class TestParser(unittest.TestCase):
+    def test_parse_let(self):
+        from bruh import parse
+        program = parse("let x = 42")
+        self.assertEqual(program[0], "program")
+        self.assertEqual(len(program[1]), 1)
+        stmt = program[1][0]
+        self.assertEqual(stmt[0], "let")
+        self.assertEqual(stmt[1], "x")
+
+    def test_parse_function(self):
+        from bruh import parse
+        program = parse("fn add(a, b) { return a + b }")
+        stmt = program[1][0]
+        self.assertEqual(stmt[0], "fn")
+        self.assertEqual(stmt[1], "add")
+        self.assertEqual(stmt[2], ["a", "b"])
+
+    def test_parse_error_location(self):
+        from bruh import parse
+        with self.assertRaises(ParseError) as cm:
+            parse("let = 42")
+        self.assertIn("line 1", str(cm.exception))
+
+
+class TestInterpreterBasics(unittest.TestCase):
+    def test_arithmetic(self):
+        interp = Interpreter()
+        result = interp.run_source("print(2 + 3 * 4)")
+        self.assertIn("14", interp.output[-1])
+
+    def test_string_concat(self):
+        interp = Interpreter()
+        interp.run_source('print("hello" + " " + "world")')
+        self.assertEqual(interp.output[-1], "hello world")
+
+    def test_list_indexing(self):
+        interp = Interpreter()
+        interp.run_source('let xs = [1, 2, 3]\nprint(xs[1])')
+        self.assertEqual(interp.output[-1], "2")
+
+    def test_undefined_variable(self):
+        interp = Interpreter()
+        with self.assertRaises(BruhError):
+            interp.run_source("print(missing)")
+
+    def test_function_recursion(self):
+        interp = Interpreter()
+        interp.run_source("""
+            fn fact(n) {
+                if n <= 1 { return 1 }
+                return n * fact(n - 1)
+            }
+            print(fact(5))
+        """)
+        self.assertEqual(interp.output[-1], "120")
+
+    def test_while_loop(self):
+        interp = Interpreter()
+        interp.run_source("""
+            let i = 0
+            let total = 0
+            while i < 5 {
+                total = total + i
+                i = i + 1
+            }
+            print(total)
+        """)
+        self.assertEqual(interp.output[-1], "10")
+
+    def test_for_loop(self):
+        interp = Interpreter()
+        interp.run_source("""
+            let sum = 0
+            for x in [1, 2, 3, 4] {
+                sum = sum + x
+            }
+            print(sum)
+        """)
+        self.assertEqual(interp.output[-1], "10")
+
+
+class TestAgenticFeatures(unittest.TestCase):
+    def setUp(self):
+        reset_memory()
+
+    def test_capability_gate(self):
+        """Programs cannot grant themselves capabilities."""
+        interp = Interpreter(default_registry())
+        with self.assertRaises(BruhError) as cm:
+            interp.run_source("capability nonexistent")
+        self.assertIn("not available", str(cm.exception))
+
+    def test_granted_capability(self):
+        interp = Interpreter(default_registry())
+        interp.run_source("""
+            capability remember
+            capability recall
+            remember("key", "value")
+            print(recall("key"))
+        """)
+        self.assertEqual(interp.output[-1], "value")
+
+    def test_intent_collection(self):
+        interp = Interpreter()
+        interp.run_source("""
+            agent Helper {
+                intent "help the user"
+                intent "answer questions"
+            }
+        """)
+        self.assertIn("help the user", interp.intents)
+        self.assertIn("answer questions", interp.intents)
+
+    def test_goal_declaration_and_run(self):
+        interp = Interpreter()
+        interp.run_source("""
+            goal "compute" {
+                print("computing...")
+            }
+        """)
+        self.assertIn("compute", interp.goals)
+        result = interp.run_goal("compute")
+        self.assertIn("completed", result)
+        self.assertIn("computing...", interp.output[-1])
+
+    def test_try_fallback(self):
+        interp = Interpreter()
+        interp.run_source("""
+            try {
+                print(1 / 0)
+            } fallback {
+                print("division failed: " + err)
+            }
+        """)
+        self.assertIn("division failed", interp.output[-1])
+
+    def test_describe(self):
+        interp = Interpreter(default_registry())
+        interp.run_source("""
+            agent Assistant {
+                intent "assist"
+            }
+            capability remember
+            goal "task" { }
+            fn helper() { }
+        """)
+        desc = interp.describe()
+        self.assertEqual(desc["language"], "bruh")
+        self.assertIn("Assistant", desc["agents"])
+        self.assertIn("assist", desc["intents"])
+        self.assertIn("remember", desc["capabilities"])
+        self.assertIn("task", desc["goals"])
+        self.assertIn("helper", desc["functions"])
+
+    def test_describe_json(self):
+        interp = Interpreter()
+        interp.run_source("print(describe())")
+        # The output should be valid JSON
+        parsed = json.loads(interp.output[-1])
+        self.assertEqual(parsed["language"], "bruh")
+
+
+class TestCapabilities(unittest.TestCase):
+    def setUp(self):
+        reset_memory()
+
+    def test_remember_recall(self):
+        interp = Interpreter(default_registry())
+        interp.run_source("""
+            capability remember
+            capability recall
+            remember("k", "v")
+            print(recall("k"))
+        """)
+        self.assertEqual(interp.output[-1], "v")
+
+    def test_reverse(self):
+        interp = Interpreter(default_registry())
+        interp.run_source("""
+            capability reverse
+            print(reverse("hello"))
+        """)
+        self.assertEqual(interp.output[-1], "olleh")
+
+    def test_sum(self):
+        interp = Interpreter(default_registry())
+        interp.run_source("""
+            capability sum
+            print(sum([1, 2, 3, 4, 5]))
+        """)
+        self.assertEqual(interp.output[-1], "15")
+
+
+class TestBuiltinFunctions(unittest.TestCase):
+    def test_len(self):
+        interp = Interpreter()
+        interp.run_source('print(len("hello"))')
+        self.assertEqual(interp.output[-1], "5")
+
+    def test_str(self):
+        interp = Interpreter()
+        interp.run_source("print(str(42))")
+        self.assertEqual(interp.output[-1], "42")
+
+    def test_num(self):
+        interp = Interpreter()
+        interp.run_source('print(num("123") + 1)')
+        self.assertEqual(interp.output[-1], "124")
+
+    def test_len_error(self):
+        interp = Interpreter()
+        with self.assertRaises(BruhError):
+            interp.run_source("print(len(42))")
+
+
+class TestStringify(unittest.TestCase):
+    def test_null(self):
+        self.assertEqual(stringify(None), "null")
+
+    def test_bool(self):
+        self.assertEqual(stringify(True), "true")
+        self.assertEqual(stringify(False), "false")
+
+    def test_float_integer(self):
+        self.assertEqual(stringify(42.0), "42")
+
+    def test_list(self):
+        self.assertEqual(stringify([1, 2, 3]), "[1, 2, 3]")
+
+
+class TestEdgeCases(unittest.TestCase):
+    def test_negative_index(self):
+        interp = Interpreter()
+        interp.run_source("""
+            let xs = [1, 2, 3]
+            print(xs[-1])
+        """)
+        self.assertEqual(interp.output[-1], "3")
+
+    def test_nested_functions(self):
+        interp = Interpreter()
+        interp.run_source("""
+            fn outer(x) {
+                fn inner(y) {
+                    return y * 2
+                }
+                return inner(x) + 1
+            }
+            print(outer(5))
+        """)
+        self.assertEqual(interp.output[-1], "11")
+
+    def test_break_continue(self):
+        interp = Interpreter()
+        interp.run_source("""
+            let count = 0
+            for i in [1, 2, 3, 4, 5] {
+                if i == 3 { continue }
+                if i == 5 { break }
+                count = count + 1
+            }
+            print(count)
+        """)
+        self.assertEqual(interp.output[-1], "3")  # 1, 2, 4 counted (skipped 3, broke at 5)
+
+    def test_comparison_types(self):
+        interp = Interpreter()
+        with self.assertRaises(BruhError):
+            interp.run_source('print(1 < "hello")')
+
+
+class TestSortRange(unittest.TestCase):
+    def test_sort_numbers(self):
+        interp = Interpreter()
+        interp.run_source("print(sort([3, 1, 2]))")
+        self.assertEqual(interp.output[-1], "[1, 2, 3]")
+
+    def test_sort_strings(self):
+        interp = Interpreter()
+        interp.run_source("print(sort([\"pear\", \"apple\"]))")
+        self.assertEqual(interp.output[-1], "[apple, pear]")
+
+    def test_sort_mixed_errors(self):
+        interp = Interpreter()
+        with self.assertRaises(BruhError):
+            interp.run_source("sort([1, \"a\"])")
+
+    def test_range(self):
+        interp = Interpreter()
+        interp.run_source("print(range(3))")
+        self.assertEqual(interp.output[-1], "[0, 1, 2]")
+        interp2 = Interpreter()
+        interp2.run_source("print(range(2, 5))")
+        self.assertEqual(interp2.output[-1], "[2, 3, 4]")
+        interp3 = Interpreter()
+        interp3.run_source("print(range(0, 10, 3))")
+        self.assertEqual(interp3.output[-1], "[0, 3, 6, 9]")
+
+    def test_range_used_in_loop(self):
+        interp = Interpreter()
+        interp.run_source("let t = 0\nfor i in range(1, 5) { t = t + i }\nprint(t)")
+        self.assertEqual(interp.output[-1], "10")
+
+
+class TestModulo(unittest.TestCase):
+    def test_modulo(self):
+        interp = Interpreter()
+        interp.run_source("print(7 % 3)")
+        self.assertEqual(interp.output[-1], "1")
+
+    def test_modulo_by_zero(self):
+        interp = Interpreter()
+        with self.assertRaises(BruhError):
+            interp.run_source("print(1 % 0)")
+
+
+class TestMaps(unittest.TestCase):
+    def test_map_literal_and_index(self):
+        interp = Interpreter()
+        interp.run_source('let m = {"name": "bruh", "level": 3}\nprint(m["name"])\nprint(m["level"])')
+        self.assertEqual(interp.output[-2], "bruh")
+        self.assertEqual(interp.output[-1], "3")
+
+    def test_map_missing_key(self):
+        interp = Interpreter()
+        with self.assertRaises(BruhError) as cm:
+            interp.run_source('let m = {"a": 1}\nprint(m["b"])')
+        self.assertIn("no key", str(cm.exception))
+
+    def test_nested_map(self):
+        interp = Interpreter()
+        interp.run_source('let m = {"a": {"b": [1, 2]}}\nprint(m["a"]["b"][-1])')
+        self.assertEqual(interp.output[-1], "2")
+
+    def test_keys_builtin(self):
+        interp = Interpreter()
+        interp.run_source('let m = {"x": 1, "y": 2}\nlet ks = keys(m)\nprint(len(ks))')
+        self.assertEqual(interp.output[-1], "2")
+
+    def test_map_stringify(self):
+        self.assertIn("a: 1", stringify({"a": 1}))
+
+    def test_map_truthiness(self):
+        interp = Interpreter()
+        interp.run_source('if {} { print("yes") } else { print("no") }')
+        self.assertEqual(interp.output[-1], "no")
+
+
+class TestHigherOrderFunctions(unittest.TestCase):
+    def test_map(self):
+        interp = Interpreter()
+        interp.run_source("""
+            fn double(x) { return x * 2 }
+            print(map(double, [1, 2, 3]))
+        """)
+        self.assertEqual(interp.output[-1], "[2, 4, 6]")
+
+    def test_filter(self):
+        interp = Interpreter()
+        interp.run_source("""
+            fn big(x) { return x > 2 }
+            print(filter(big, [1, 2, 3, 4]))
+        """)
+        self.assertEqual(interp.output[-1], "[3, 4]")
+
+    def test_reduce_with_initial(self):
+        interp = Interpreter()
+        interp.run_source("""
+            fn add(a, b) { return a + b }
+            print(reduce(add, [1, 2, 3, 4], 0))
+        """)
+        self.assertEqual(interp.output[-1], "10")
+
+    def test_reduce_without_initial(self):
+        interp = Interpreter()
+        interp.run_source("""
+            fn mul(a, b) { return a * b }
+            print(reduce(mul, [2, 3, 4]))
+        """)
+        self.assertEqual(interp.output[-1], "24")
+
+    def test_hof_requires_function(self):
+        interp = Interpreter()
+        with self.assertRaises(BruhError):
+            interp.run_source("print(map(42, [1, 2]))")
+
+
+class TestAuditTrail(unittest.TestCase):
+    def setUp(self):
+        reset_memory()
+
+    def test_denial_is_audited(self):
+        interp = Interpreter(default_registry())
+        try:
+            interp.run_source("capability hacker_tool")
+        except BruhError:
+            pass
+        events = [e["event"] for e in interp.audit_log]
+        self.assertIn("capability_denied", events)
+
+    def test_grant_and_call_are_audited(self):
+        interp = Interpreter(default_registry())
+        interp.run_source("""
+            capability reverse
+            print(reverse("abc"))
+        """)
+        events = [e["event"] for e in interp.audit_log]
+        self.assertIn("capability_granted", events)
+        self.assertIn("capability_call", events)
+
+    def test_audit_builtin_returns_list_of_maps(self):
+        interp = Interpreter(default_registry())
+        interp.run_source('capability reverse\nreverse("x")')
+        entries = interp.run_source("audit()")
+        self.assertIsInstance(entries, list)
+        self.assertTrue(all(isinstance(e, dict) for e in entries))
+        self.assertTrue(any(e["name"] == "reverse" for e in entries))
+        # and the length is the event count, not a character count
+        interp.run_source('print("events: " + str(len(audit())))')
+        self.assertEqual(interp.output[-1], "events: 2")
+
+
+class TestModules(unittest.TestCase):
+    def test_use_relative_file(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "lib.bru"), "w") as f:
+                f.write("fn triple(x) { return x * 3 }\nlet LIB = \"lib\"\n")
+            main_path = os.path.join(tmp, "main.bru")
+            with open(main_path, "w") as f:
+                f.write('use "lib.bru"\nprint(str(triple(5)) + " from " + LIB)\n')
+            interp = Interpreter()
+            interp.base_dir = tmp
+            interp.run_source(open(main_path).read())
+            self.assertEqual(interp.output[-1], "15 from lib")
+
+    def test_use_missing_file(self):
+        interp = Interpreter()
+        with self.assertRaises(BruhError) as cm:
+            interp.run_source('use "no_such_file.bru"')
+        self.assertIn("cannot load", str(cm.exception))
+
+
+class TestExampleFile(unittest.TestCase):
+    def test_assistant_example_all_goals(self):
+        import os
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        example = os.path.join(root, "examples", "assistant.bru")
+        interp = Interpreter(default_registry())
+        interp.base_dir = os.path.dirname(example)
+        with open(example, encoding="utf-8") as f:
+            interp.run_source(f.read())
+        for goal in ("compute", "memory", "safe_division", "pipeline"):
+            self.assertIn(goal, interp.goals)
+            interp.run_goal(goal)
+        self.assertEqual(interp.output[-2], "Assistant pipeline: [2!, 4!, 6!]")
+
+
+class TestAgentProtocol(unittest.TestCase):
+    """Drive `python -m bruh.repl agent` as a real subprocess over JSON lines."""
+
+    @staticmethod
+    def _drive(requests):
+        import os
+        import subprocess
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env = dict(os.environ, PYTHONPATH=root)
+        stdin = "\n".join(json.dumps(r) for r in requests) + "\n"
+        proc = subprocess.run(
+            ["python", "-m", "bruh.repl", "agent"],
+            input=stdin, capture_output=True, text=True, env=env, cwd=root, timeout=30)
+        return [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+
+    def test_describe_and_eval(self):
+        responses = self._drive([
+            {"cmd": "describe"},
+            {"cmd": "eval", "source": "6 * 7"},
+        ])
+        self.assertTrue(responses[0]["ok"])
+        self.assertEqual(responses[0]["result"]["language"], "bruh")
+        self.assertTrue(responses[1]["ok"])
+        self.assertEqual(responses[1]["result"], "42")
+
+    def test_goal_and_audit_roundtrip(self):
+        responses = self._drive([
+            {"cmd": "run", "source": 'goal "hi" { print("hello") }'},
+            {"cmd": "goal", "name": "hi"},
+            {"cmd": "audit"},
+        ])
+        self.assertTrue(all(r["ok"] for r in responses), responses)
+        self.assertIn("hi", responses[1]["result"])
+        self.assertTrue(any(e["event"] == "goal_run" for e in responses[2]["result"]))
+
+    def test_error_is_json_not_crash(self):
+        responses = self._drive([{"cmd": "eval", "source": "print(1/0)"}])
+        self.assertFalse(responses[0]["ok"])
+        self.assertIn("division by zero", responses[0]["error"])
+
+    def test_new_resets_interpreter(self):
+        responses = self._drive([
+            {"cmd": "eval", "source": 'let secret = 1'},
+            {"cmd": "new"},
+            {"cmd": "eval", "source": "print(secret)"},
+        ])
+        self.assertFalse(responses[2]["ok"])
+        self.assertIn("undefined variable", responses[2]["error"])
+
+
+class TestCalculatorApps(unittest.TestCase):
+    """The calculator demos prove the template: one bruh engine, driven by
+    a thick client, a website over the agent protocol, and tests."""
+
+    @classmethod
+    def setUpClass(cls):
+        import os
+        cls.root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(cls.root, "apps", "calc.bru"), encoding="utf-8") as fh:
+            cls.engine = fh.read()
+
+    def make_interpreter(self, registry=None):
+        reset_memory()
+        interp = Interpreter(default_registry() if registry is None else registry)
+        interp.run_source(self.engine)
+        return interp
+
+    def display(self, interp, src):
+        interp.run_source(src)
+        return interp.globals.vars.get("display")
+
+    def test_engine_loads_agents_intents_goals_capabilities(self):
+        interp = self.make_interpreter()
+        self.assertEqual(list(interp.agents), ["Calculator"])
+        self.assertTrue(len(interp.intents) >= 3)
+        self.assertIn("compute_2_plus_2", interp.goals)
+        self.assertIn("safe_divide_by_zero", interp.goals)
+        self.assertEqual(sorted(interp.granted_capabilities), ["recall", "remember"])
+
+    def test_engine_arithmetic(self):
+        interp = self.make_interpreter()
+        self.assertEqual(self.display(interp, 'press(1); press(2); set_op("+"); press(3); equals()'), "15")
+
+    def test_engine_float_arithmetic(self):
+        interp = self.make_interpreter()
+        self.assertEqual(self.display(interp, 'press(1); dot(); press(5); set_op("*"); press(2); equals()'), "3")
+
+    def test_engine_division_by_zero_recovers(self):
+        interp = self.make_interpreter()
+        result = self.display(interp, 'press(5); set_op("/"); press(0); equals()')
+        self.assertTrue(result.startswith("Error:"))
+        self.assertIn("division by zero", result)
+
+    def test_engine_guard_after_error(self):
+        interp = self.make_interpreter()
+        self.display(interp, 'press(5); set_op("/"); press(0); equals()')
+        # feeding an error display into set_op must reset, not crash
+        self.assertEqual(self.display(interp, 'set_op("*")'), "0")
+        # and backspace / percent / memory must survive too
+        self.display(interp, "back()")
+        self.display(interp, "percent()")
+        self.display(interp, "m_plus()")
+
+    def test_engine_backspace_negate_percent(self):
+        interp = self.make_interpreter()
+        self.assertEqual(self.display(interp, "press(5); press(0); back()"), "5")
+        self.assertEqual(self.display(interp, 'reset(); press(2); set_op("*"); press(2); equals(); negate()'), "-4")
+        self.assertEqual(self.display(interp, "reset(); press(5); press(0); percent()"), "0.5")
+
+    def test_engine_gated_memory_roundtrip(self):
+        interp = self.make_interpreter()
+        self.display(interp, "press(4); press(2); equals()")
+        self.display(interp, "m_plus()")
+        self.display(interp, "reset()")
+        self.assertEqual(self.display(interp, "m_recall()"), "42")
+
+    def test_engine_gate_is_two_sided(self):
+        # an empty registry means remember/recall cannot exist, so loading
+        # calc.bru must fail: the program cannot grant itself capabilities
+        reset_memory()
+        interp = Interpreter({})
+        with self.assertRaises(BruhError):
+            interp.run_source(self.engine)
+
+    def test_engine_goals(self):
+        interp = self.make_interpreter()
+        interp.run_goal("compute_2_plus_2")
+        self.assertIn("2 + 2 = 4", "\n".join(interp.output))
+        interp.run_goal("safe_divide_by_zero")
+        self.assertIn("recovered as: Error:", "\n".join(interp.output))
+
+
+class TestThickClient(unittest.TestCase):
+    def test_load_engine_with_host_registry(self):
+        import importlib.util
+        import os
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        spec = importlib.util.spec_from_file_location(
+            "thick_client", os.path.join(root, "apps", "thick_client.py"))
+        module = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(module)
+        except ImportError as exc:  # tkinter missing
+            self.skipTest(f"tkinter unavailable: {exc}")
+        reset_memory()
+        interp = module.load_engine()
+        self.assertIn("remember", interp.granted_capabilities)
+        interp.run_source("press(6); press(7); equals()")
+        self.assertEqual(interp.globals.vars["display"], "67")
+
+
+class TestWebBridge(unittest.TestCase):
+    """End-to-end: HTTP bridge -> agent subprocess -> bruh engine."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        import os
+        import threading
+        from http.server import ThreadingHTTPServer  # noqa: F401
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        spec = importlib.util.spec_from_file_location(
+            "bruh_web_server", os.path.join(root, "apps", "web", "server.py"))
+        cls.server_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.server_module)
+        cls.httpd = cls.server_module.make_server(0)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        with cls.server_module.SESSIONS_LOCK:
+            for session in cls.server_module.SESSIONS.values():
+                session.close()
+            cls.server_module.SESSIONS.clear()
+
+    def post(self, req, sid="test-session"):
+        import json
+        import urllib.request
+        body = json.dumps({"sid": sid, "req": req}).encode("utf-8")
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api", data=body,
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def get(self, path):
+        import urllib.request
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}", timeout=30) as resp:
+            return resp.read().decode("utf-8")
+
+    def test_serves_page_and_engine(self):
+        self.assertIn("bruh", self.get("/"))
+        self.assertIn("capability remember", self.get("/engine"))
+
+    def test_full_calculator_session(self):
+        engine = self.get("/engine")
+        self.assertTrue(self.post({"cmd": "run", "source": engine})["ok"])
+
+        resp = self.post({"cmd": "eval", "source": 'press(1); press(2); set_op("+"); press(3); equals()'})
+        self.assertTrue(resp["ok"])
+        self.assertEqual(resp["result"], "15")
+
+        resp = self.post({"cmd": "eval", "source": 'reset(); press(1); set_op("/"); press(0); equals()'})
+        self.assertIn("division by zero", resp["result"])
+
+        resp = self.post({"cmd": "goal", "name": "compute_2_plus_2"})
+        self.assertTrue(resp["ok"])
+        self.assertIn("2 + 2 = 4", "\n".join(resp["output"]))
+
+    def test_escalation_denied_and_audited(self):
+        engine = self.get("/engine")
+        self.post({"cmd": "new"}, sid="escalate-session")
+        self.post({"cmd": "run", "source": engine}, sid="escalate-session")
+        resp = self.post({"cmd": "eval", "source": "capability filesystem"}, sid="escalate-session")
+        self.assertFalse(resp["ok"])
+        audit = self.post({"cmd": "audit"}, sid="escalate-session")
+        events = [e["event"] for e in audit["result"]]
+        self.assertIn("capability_denied", events)
+
+    def test_new_gives_fresh_interpreter(self):
+        engine = self.get("/engine")
+        self.post({"cmd": "run", "source": engine}, sid="fresh-session")
+        self.post({"cmd": "new"}, sid="fresh-session")
+        resp = self.post({"cmd": "eval", "source": "display"}, sid="fresh-session")
+        self.assertFalse(resp["ok"])
+        self.assertIn("undefined variable", resp["error"])
+
+
+class TestShortCircuit(unittest.TestCase):
+    def test_and_skips_right_side(self):
+        interp = Interpreter(default_registry())
+        interp.run_source('print(false and error("boom"))')
+        # short-circuit: error("boom") never runs, but false still prints
+        self.assertEqual("\n".join(interp.output), "false")
+
+    def test_or_skips_right_side(self):
+        interp = Interpreter(default_registry())
+        interp.run_source('print(true or error("boom"))')
+        # short-circuit means error("boom") never runs; the value prints
+        self.assertEqual("\n".join(interp.output), "true")
+
+    def test_values_still_propagate(self):
+        interp = Interpreter(default_registry())
+        interp.run_source('print(false or 7)\nprint(true and 9)\nprint(false and true)')
+        self.assertIn("7", interp.output)
+        self.assertIn("9", interp.output)
+
+
+class TestSelfHosted(unittest.TestCase):
+    """bruh0.bru: a bruh interpreter written in bruh."""
+
+    @classmethod
+    def setUpClass(cls):
+        import os
+        here = os.path.dirname(os.path.abspath(__file__))
+        cls.path = os.path.join(here, "..", "selfhost", "bruh0.bru")
+        cls.interp = Interpreter(default_registry())
+        with open(cls.path, encoding="utf-8") as f:
+            cls.interp.run_source(f.read())
+
+    def run_bruh(self, source):
+        before = len(self.interp.output)
+        self.interp.run_source("bru_run(" + json.dumps(source, ensure_ascii=False) + ")")
+        return "\n".join(self.interp.output[before:])
+
+    def test_arithmetic_and_precedence(self):
+        self.assertEqual(self.run_bruh("print(1 + 2 * 3)"), "7")
+        self.assertEqual(self.run_bruh("print((1 + 2) * 3)"), "9")
+        self.assertEqual(self.run_bruh("print(7 % 4)"), "3")
+
+    def test_recursion_fib(self):
+        src = ("fn fib(n) { if n < 2 { return n } "
+               "return fib(n - 1) + fib(n - 2) }\n"
+               "print(fib(10))")
+        self.assertEqual(self.run_bruh(src), "55")
+
+    def test_while_loop_and_assignment(self):
+        src = ("let s = 0\nlet i = 1\n"
+               "while i <= 10 { s = s + i\ni = i + 1 }\n"
+               "print(s)")
+        self.assertEqual(self.run_bruh(src), "55")
+
+    def test_if_else(self):
+        src = ("fn label(x) { if x > 10 { return \"big\" } "
+               "else { return \"small\" } }\n"
+               "print(label(50))\nprint(label(1))")
+        self.assertEqual(self.run_bruh(src), "big\nsmall")
+
+    def test_lists_index_and_assign(self):
+        src = ("let L = [99, 2]\nL[0] = 42\n"
+               "print(L[0])\nprint(len(L))")
+        self.assertEqual(self.run_bruh(src), "42\n2")
+
+    def test_strings_and_conversions(self):
+        src = 'print("sum = " + str(2 + 3))\nprint(num("3.5") * 2)'
+        self.assertEqual(self.run_bruh(src), "sum = 5\n7")
+
+    def test_undefined_variable_error_caught(self):
+        out = self.run_bruh("print(nope)")
+        self.assertTrue(out.startswith("Error: "))
+        self.assertIn("undefined variable: nope", out)
+
+    def test_error_builtin(self):
+        out = self.run_bruh('error("boom")')
+        self.assertTrue(out.startswith("Error: "))
+        self.assertIn("boom", out)
+
+    def test_comments_and_separators(self):
+        src = "# a comment\nlet x = 1; let y = 2 # trailing\nprint(x + y)"
+        self.assertEqual(self.run_bruh(src), "3")
+
+    def test_demo_program(self):
+        import os
+        demo = os.path.join(os.path.dirname(self.path), "demo.bru")
+        with open(demo, encoding="utf-8") as f:
+            out = self.run_bruh(f.read())
+        self.assertIn("Hello, bruh!", out)
+        self.assertIn("sum 1..10 = 55", out)
+        self.assertIn("fib(10) = 55", out)
+        self.assertIn("nums[0] = 42", out)
+
+    def test_bootstrap_cli(self):
+        import os
+        import subprocess
+        import sys
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        demo = os.path.join(root, "selfhost", "demo.bru")
+        proc = subprocess.run(
+            [sys.executable, os.path.join(root, "selfhost", "run.py"), demo],
+            capture_output=True, text=True, cwd=root, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("fib(10) = 55", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

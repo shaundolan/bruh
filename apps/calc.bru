@@ -1,0 +1,214 @@
+# calc.bru — a calculator ENGINE in pure bruh.
+#
+# This file contains zero UI code. It is the brain: state machine,
+# arithmetic, graceful error recovery, and gated memory.
+#
+# Any client — a tkinter thick client, a website talking over the
+# agent JSON protocol, or an LLM orchestrator — drives the SAME engine
+# through one door: press()/set_op()/equals()/back()/m_plus()/m_recall().
+#
+# Notice what the language gives us for free:
+#   - intent:      what this program is FOR, readable without an LLM
+#   - capability:  memory access must exist in the host registry AND be
+#                  declared here; this file cannot grant itself remember/recall
+#   - try/fallback: division by zero degrades into a readable display, never a crash
+#   - goal:        addressable units a client can invoke by name
+
+intent "be a calculator engine any client can drive"
+intent "degrade gracefully instead of crashing on bad math"
+intent "use memory only when the host grants it"
+
+agent Calculator {
+    intent "evaluate arithmetic step by step"
+    intent "recover from division by zero and show the reason"
+    intent "store and recall the last result via gated memory"
+}
+
+capability remember
+capability recall
+
+# --- state -------------------------------------------------------------
+let display = "0"
+let acc = 0
+let pending = null
+let fresh = true
+let dot_used = false
+let errored = false
+
+# --- core engine -------------------------------------------------------
+fn reset() {
+    display = "0"
+    acc = 0
+    pending = null
+    fresh = true
+    dot_used = false
+    errored = false
+    return display
+}
+
+# after an error the calculator must never feed garbage into num();
+# any operation that needs a number resets first.
+fn guard() {
+    if errored {
+        reset()
+    }
+    return display
+}
+
+fn press(d) {
+    if fresh {
+        display = str(d)
+        fresh = false
+        dot_used = false
+        errored = false
+    } else {
+        if display == "0" and dot_used == false {
+            display = str(d)
+        } else {
+            display = display + str(d)
+        }
+    }
+    return display
+}
+
+fn dot() {
+    if fresh {
+        display = "0."
+        fresh = false
+        dot_used = true
+        errored = false
+        return display
+    }
+    if dot_used == false {
+        display = display + "."
+        dot_used = true
+    }
+    return display
+}
+
+fn back() {
+    if len(display) <= 1 {
+        display = "0"
+        fresh = true
+        dot_used = false
+        return display
+    }
+    let out = ""
+    let i = 0
+    while i < len(display) - 1 {
+        out = out + display[i]
+        i = i + 1
+    }
+    display = out
+    if display == "" or display == "-" {
+        display = "0"
+        fresh = true
+    }
+    return display
+}
+
+fn negate() {
+    guard()
+    let v = num(display)
+    display = str(v * -1)
+    fresh = false
+    dot_used = false
+    return display
+}
+
+fn percent() {
+    guard()
+    let v = num(display)
+    display = str(v / 100)
+    fresh = false
+    dot_used = false
+    return display
+}
+
+fn set_op(op) {
+    guard()
+    acc = num(display)
+    pending = op
+    fresh = true
+    dot_used = false
+    return display
+}
+
+fn equals() {
+    if pending == null {
+        return display
+    }
+    let left = acc
+    let right = num(display)
+    let op = pending
+    try {
+        if op == "+" {
+            display = str(left + right)
+        } else if op == "-" {
+            display = str(left - right)
+        } else if op == "*" {
+            display = str(left * right)
+        } else if op == "/" {
+            display = str(left / right)
+        }
+        acc = num(display)
+        pending = null
+        fresh = true
+        dot_used = false
+        errored = false
+    } fallback {
+        display = "Error: " + err
+        acc = 0
+        pending = null
+        fresh = true
+        dot_used = false
+        errored = true
+    }
+    return display
+}
+
+# --- gated memory (requires remember + recall in host registry) ---------
+fn m_plus() {
+    guard()
+    remember("calc_last_result", num(display))
+    return display
+}
+
+fn m_recall() {
+    guard()
+    let v = recall("calc_last_result")
+    if v == null {
+        display = "0"
+        fresh = true
+        dot_used = false
+    } else {
+        display = str(v)
+        fresh = false
+        dot_used = false
+    }
+    return display
+}
+
+# --- addressable units: clients can invoke these BY NAME -----------------
+goal "reset" {
+    reset()
+    print("calculator cleared")
+}
+
+goal "compute_2_plus_2" {
+    reset()
+    press(2)
+    set_op("+")
+    press(2)
+    equals()
+    print("2 + 2 = " + display)
+}
+
+goal "safe_divide_by_zero" {
+    reset()
+    press(1)
+    set_op("/")
+    press(0)
+    equals()
+    print("1 / 0 recovered as: " + display)
+}

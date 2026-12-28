@@ -1,0 +1,10 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# tooling / scratch
+.goose/
+*.tmp
+testout.txt
+t.txt

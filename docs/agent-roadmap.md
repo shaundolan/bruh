@@ -328,6 +328,36 @@ conformance requirements.
 executes basic `.bru` programs without Python) can be built and
 differentially tested.
 
+### 15 | Native bootstrap runtime: `bruh.exe` without Python | platform
+
+A zero-dependency Rust crate at `native/bruh` runs `.bru`
+programs with no Python at runtime. The AST-walking stage is
+the debug-parity stage the spec permits; the bytecode VM
+(IR-2) with VM-enforced budgets and snapshots is the next
+stage. The Python implementation stays untouched as the
+oracle: `native/run_differential.py` runs every fixture
+through both engines and requires byte-identical output.
+
+- [x] Increment 1: arithmetic, strings, map literals and
+  insertion-ordered map rendering - including the `{a: 1}` and
+  `[[a, 1]]` renderings that broke the second-stage bootstrap.
+- [x] Increment 2: control flow (if/while/for-in/break/
+  continue), user functions with live closures, assignment and
+  index assignment, and host-exact error reporting: errors
+  carry the host parser's first-token line and print as
+  "Error: line N: message", with the differential suite at 16
+  fixtures (behavioral, error-path and stage-two rendering),
+  all byte-identical.
+- [ ] Port the remaining host builtins (map/filter/reduce/
+  keys/sort/range/error/describe/audit) with the host's arity
+  and error text.
+- [ ] Bytecode VM (IR-2): instruction inventory, budgets and
+  execution snapshots.
+
+**Exit**: `bruh.exe` executes the conformance subset
+byte-identically with no Python in the chain, then carries
+VM-enforced budgets and snapshots.
+
 ## How to decide whether bruh is earning its place
 
 Run the same invoice and calculator tasks with three approaches. Use a small standard-library Python implementation, v0.3 with an external coordinator, and the experimental bruh runner. Hold the model, task prompt, input fixtures, checker, permissions, budget and interruption point constant. Give each agent only the artifacts produced by its approach. Count the coordinator and manifest as part of the implementation.

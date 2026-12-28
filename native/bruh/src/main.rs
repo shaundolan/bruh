@@ -1,6 +1,6 @@
 // Native bootstrap runtime for bruh (queue 15).
 //
-// Runs basic .bru programs with no Python involved at runtime. This is
+// Runs .bru programs with no Python involved at runtime. This is
 // the AST-walking stage the spec permits for debug parity (see
 // docs/native-spec.md, IR-1); the bytecode VM (IR-2) with VM-enforced
 // budgets and snapshots is the next stage.
@@ -11,21 +11,64 @@
 //   - EX-1: truthiness matches the host: falsy is null, false, 0, 0.0,
 //     "", [], {}.
 //   - EX-2: errors carry a message and a line; a failure is never
-//     swallowed - the process exits non-zero.
+//     swallowed - the process exits non-zero and prints
+//     "Error: line N: <message>" like the host (BruhError stringifies
+//     with its line prefix, and try/fallback's "err" binding gets the
+//     same full text, matching str(BruhError)).
 //   - EX-3: operands evaluate left to right, once each.
 //   - EX-5: "==" is structural; numbers compare across int/float.
+//   - Scopes are frames shared by Rc, so closures capture their
+//     defining environment by reference exactly like the host's Env
+//     chain; assignment walks frames innermost-first (set semantics),
+//     let defines in the current frame only.
+//   - Control flow: if/else (else if nests), while, for-in over a
+//     list, break/continue guarded by loop depth, return guarded by
+//     call depth, and jumps cannot escape a function boundary.
+//   - Error lines follow the host parser's convention: every node
+//     reports the line of its FIRST token (statement nodes: keyword
+//     line; bin/un: operator line; index: '[' line; call: name line;
+//     arity errors: the function's definition line).
+//   - try/fallback binds "err" to the full error text (with line
+//     prefix, matching str(BruhError)); break/continue/return
+//     propagate through try.
 //
-// Known limits (recorded, not inherited - spec section 6): no
-// user-defined functions, control flow, or assignment yet; float edge
-// formatting (exponent notation) may diverge from the host's repr.
+// Known limits (recorded, not inherited - spec section 6):
+//   - Builtins: only print/str/len/num are native so far; the host's
+//     map/filter/reduce/keys/sort/range/error/describe/audit builtins
+//     report "unknown function or capability" until ported.
+//   - Containers are copied on assignment and argument passing, so
+//     host pass-by-reference aliasing (mutating one list through two
+//     names, or inside a function, and seeing it elsewhere) can
+//     diverge.
+//   - Float formatting (exponent notation) may diverge from the
+//     host's repr.
+//   - num() error text quotes its argument; strings containing both
+//     quote styles render differently from Python's repr.
+//   - use/agent/goal/intent/capability statements are not ported.
 
+use std::cell::RefCell;
 use std::env;
 use std::fs;
 use std::process::exit;
+use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
 // Values (VR-1)
 // ---------------------------------------------------------------------------
+
+// A scope frame, shared by Rc so closures capture live environments.
+type Frame = Rc<RefCell<Vec<(String, Value)>>>;
+
+#[derive(Clone, Debug)]
+struct FnDef {
+    name: String,
+    params: Vec<String>,
+    body: Vec<Stmt>,
+    // The defining frames, captured by reference (Rc handles clone).
+    captured: Vec<Frame>,
+    // The 'fn' keyword's line; arity errors report here (host fn.line).
+    line: usize,
+}
 
 #[derive(Clone, Debug)]
 enum Value {
@@ -36,16 +79,21 @@ enum Value {
     Str(String),
     List(Vec<Value>),
     Map(Vec<(String, Value)>), // insertion order preserved (VR-3a)
+    Fn(Rc<FnDef>),
 }
 
 fn type_name(v: &Value) -> &'static str {
+    // Python type names, matching the host's type(value).__name__
+    // in len()'s error text.
     match v {
-        Value::Null => "null",
+        Value::Null => "NoneType",
         Value::Bool(_) => "bool",
-        Value::Int(_) | Value::Float(_) => "number",
-        Value::Str(_) => "string",
+        Value::Int(_) => "int",
+        Value::Float(_) => "float",
+        Value::Str(_) => "str",
         Value::List(_) => "list",
-        Value::Map(_) => "map",
+        Value::Map(_) => "dict",
+        Value::Fn(_) => "BruhFunction",
     }
 }
 
@@ -71,12 +119,14 @@ fn truthy(v: &Value) -> bool {
         Value::Str(s) => !s.is_empty(),
         Value::List(l) => !l.is_empty(),
         Value::Map(m) => !m.is_empty(),
+        Value::Fn(_) => true,
     }
 }
 
 // stringify mirrors the host's Interpreter.stringify:
 // null/true/false, integral floats as integers, lists "[a, b]",
-// maps "{k: v}" in insertion order, bare strings.
+// maps "{k: v}" in insertion order, functions "<fn name>",
+// bare strings.
 fn stringify(v: &Value) -> String {
     match v {
         Value::Null => "null".to_string(),
@@ -101,10 +151,12 @@ fn stringify(v: &Value) -> String {
                 .collect();
             format!("{{{}}}", parts.join(", "))
         }
+        Value::Fn(f) => format!("<fn {}>", f.name),
     }
 }
 
 // EX-5: structural equality. Numbers compare across int/float.
+// Functions compare by identity, like the host's object equality.
 fn eq_values(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Null, Value::Null) => true,
@@ -129,7 +181,96 @@ fn eq_values(a: &Value, b: &Value) -> bool {
                     .unwrap_or(false)
             })
         }
+        (Value::Fn(a), Value::Fn(b)) => Rc::ptr_eq(a, b),
         _ => false,
+    }
+}
+
+// Indexing semantics and error text mirror the host's _read_index /
+// _write_index exactly, including negative-index adjustment (the
+// error reports the ADJUSTED index) and single-character string
+// indexing.
+fn read_index(obj: &Value, idx: &Value) -> Result<Value, String> {
+    match obj {
+        Value::Map(pairs) => {
+            let k = match idx {
+                Value::Str(s) => s,
+                other => return Err(format!("map keys must be strings, got {}", stringify(other))),
+            };
+            pairs
+                .iter()
+                .find(|(key, _)| key == k)
+                .map(|(_, v)| v.clone())
+                .ok_or_else(|| format!("no key '{}' in map", k))
+        }
+        Value::List(items) => {
+            let n = match idx {
+                Value::Int(i) => *i,
+                other => return Err(format!("index must be an integer, got {}", stringify(other))),
+            };
+            let mut i = n;
+            if i < 0 {
+                i += items.len() as i64;
+            }
+            if i >= 0 && (i as usize) < items.len() {
+                Ok(items[i as usize].clone())
+            } else {
+                Err(format!("index {} out of range (length {})", i, items.len()))
+            }
+        }
+        Value::Str(s) => {
+            let n = match idx {
+                Value::Int(i) => *i,
+                other => return Err(format!("index must be an integer, got {}", stringify(other))),
+            };
+            let chars: Vec<char> = s.chars().collect();
+            let mut i = n;
+            if i < 0 {
+                i += chars.len() as i64;
+            }
+            if i >= 0 && (i as usize) < chars.len() {
+                Ok(Value::Str(chars[i as usize].to_string()))
+            } else {
+                Err(format!("index {} out of range (length {})", i, chars.len()))
+            }
+        }
+        other => Err(format!("cannot index into {}", stringify(other))),
+    }
+}
+
+fn write_index(obj: &mut Value, idx: &Value, value: Value) -> Result<(), String> {
+    match obj {
+        Value::Map(pairs) => {
+            let k = match idx {
+                Value::Str(s) => s.clone(),
+                other => return Err(format!("map keys must be strings, got {}", stringify(other))),
+            };
+            if let Some(slot) = pairs.iter_mut().find(|(key, _)| *key == k) {
+                slot.1 = value;
+            } else {
+                pairs.push((k, value));
+            }
+            Ok(())
+        }
+        Value::List(items) => {
+            let n = match idx {
+                Value::Int(i) => *i,
+                other => return Err(format!("index must be an integer, got {}", stringify(other))),
+            };
+            let mut i = n;
+            if i < 0 {
+                i += items.len() as i64;
+            }
+            if i >= 0 && (i as usize) < items.len() {
+                items[i as usize] = value;
+                Ok(())
+            } else {
+                Err(format!("index {} out of range (length {})", i, items.len()))
+            }
+        }
+        // The host allows string indexing for reads only; assignment
+        // into a string falls through to the generic failure.
+        other => Err(format!("cannot assign index into {}", stringify(other))),
     }
 }
 
@@ -198,11 +339,9 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
                 i += 1;
             }
             let text: String = chars[start..i].iter().collect();
-            let val: f64 = if is_float {
-                text.parse().map_err(|_| format!("line {}: bad number {}", line, text))?
-            } else {
-                text.parse().map_err(|_| format!("line {}: bad number {}", line, text))?
-            };
+            let val: f64 = text
+                .parse()
+                .map_err(|_| format!("line {}: bad number {}", line, text))?;
             out.push(Tok::Num(val, !is_float));
             continue;
         }
@@ -286,26 +425,56 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
 // AST
 // ---------------------------------------------------------------------------
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Expr {
     Num(f64, bool),
     Str(String),
     Bool(bool),
     Null,
-    Var(String),
+    Var(String, usize),
     List(Vec<Expr>),
     Map(Vec<(String, Expr)>),
-    Un(String, Box<Expr>),
-    Bin(String, Box<Expr>, Box<Expr>),
-    Index(Box<Expr>, Box<Expr>),
-    Call(String, Vec<Expr>),
+    Un(String, Box<Expr>, usize),
+    Bin(String, Box<Expr>, Box<Expr>, usize),
+    Index(Box<Expr>, Box<Expr>, usize),
+    Call(String, Vec<Expr>, usize),
+}
+// Line fields (where present) carry the line of the node's FIRST
+// token, the host parser's convention; only nodes that can raise
+// runtime errors carry one.
+
+#[derive(Clone, Debug)]
+enum Fallback {
+    Block(Vec<Stmt>),
+    Expr(Expr),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Stmt {
     Let(String, Expr),
-    Try(Vec<Stmt>, Vec<Stmt>),
+    Assign(String, Expr, usize),
+    AssignIndex(String, Vec<Expr>, Expr, usize),
+    If(Expr, Vec<Stmt>, Option<Vec<Stmt>>),
+    While(Expr, Vec<Stmt>),
+    For(String, Expr, Vec<Stmt>, usize),
+    Fn(String, Vec<String>, Vec<Stmt>, usize),
+    Return(Option<Expr>, usize),
+    Break(usize),
+    Continue(usize),
+    Try(Vec<Stmt>, Fallback),
     Expr(Expr),
+}
+
+// Control-flow signals. Err is the only channel try/fallback catches;
+// Break/Continue/Return propagate through try, exactly like the
+// host's exception classes. Break/Continue carry the signal's line
+// so an escape error reports the jump statement (host sig.line).
+#[derive(Debug)]
+enum Ctrl {
+    Normal,
+    Break(usize),
+    Continue(usize),
+    Return(Value),
 }
 
 // ---------------------------------------------------------------------------
@@ -326,6 +495,11 @@ impl Parser {
 
     fn peek(&self) -> &Tok {
         &self.toks[self.pos]
+    }
+
+    fn peek_at(&self, offset: usize) -> &Tok {
+        let idx = (self.pos + offset).min(self.toks.len() - 1);
+        &self.toks[idx]
     }
 
     fn line(&self) -> usize {
@@ -353,6 +527,18 @@ impl Parser {
 
     fn at_kw(&self, kw: &str) -> bool {
         matches!(self.peek(), Tok::Kw(k) if k == kw)
+    }
+
+    fn expect_name(&mut self, after: &str) -> Result<String, PErr> {
+        match self.advance() {
+            Tok::Name(n) => Ok(n),
+            other => Err(format!(
+                "line {}: expected name after {}, got {:?}",
+                self.line(),
+                after,
+                other
+            )),
+        }
     }
 
     fn expect_op(&mut self, op: &str) -> Result<(), PErr> {
@@ -389,10 +575,7 @@ impl Parser {
     fn parse_statement(&mut self) -> Result<Stmt, PErr> {
         if self.at_kw("let") {
             self.advance();
-            let name = match self.advance() {
-                Tok::Name(n) => n,
-                other => return Err(format!("line {}: expected name after let, got {:?}", self.line(), other)),
-            };
+            let name = self.expect_name("let")?;
             self.expect_op("=")?;
             let expr = self.parse_expression()?;
             return Ok(Stmt::Let(name, expr));
@@ -401,28 +584,121 @@ impl Parser {
             self.advance();
             let body = self.parse_block()?;
             self.skip_newlines();
-            let mut fallback = Vec::new();
-            if self.at_kw("fallback") {
+            let fallback = if self.at_kw("fallback") {
                 self.advance();
                 if *self.peek() == Tok::LBrace {
-                    fallback = self.parse_block()?;
+                    Fallback::Block(self.parse_block()?)
                 } else {
-                    let e = self.parse_expression()?;
-                    fallback.push(Stmt::Expr(e));
+                    Fallback::Expr(self.parse_expression()?)
                 }
-            }
+            } else {
+                Fallback::Block(Vec::new())
+            };
             return Ok(Stmt::Try(body, fallback));
         }
-        if self.at_kw("fn") || self.at_kw("if") || self.at_kw("while") || self.at_kw("for")
-            || self.at_kw("return") || self.at_kw("break") || self.at_kw("continue")
-            || self.at_kw("use") || self.at_kw("agent") || self.at_kw("goal")
-            || self.at_kw("intent") || self.at_kw("capability")
+        if self.at_kw("fn") {
+            let ln = self.line();
+            self.advance();
+            let name = self.expect_name("fn")?;
+            self.expect_op("(")?;
+            let mut params = Vec::new();
+            if *self.peek() != Tok::RParen {
+                loop {
+                    params.push(self.expect_name("fn parameter")?);
+                    if *self.peek() == Tok::Comma {
+                        self.advance();
+                        continue;
+                    }
+                    break;
+                }
+            }
+            self.expect_op(")")?;
+            let body = self.parse_block()?;
+            return Ok(Stmt::Fn(name, params, body, ln));
+        }
+        if self.at_kw("if") {
+            return self.parse_if();
+        }
+        if self.at_kw("while") {
+            self.advance();
+            let cond = self.parse_expression()?;
+            let body = self.parse_block()?;
+            return Ok(Stmt::While(cond, body));
+        }
+        if self.at_kw("for") {
+            let ln = self.line();
+            self.advance();
+            let name = self.expect_name("for")?;
+            if !self.at_kw("in") {
+                return Err(format!("line {}: expected 'in' after for variable", self.line()));
+            }
+            self.advance();
+            let iter = self.parse_expression()?;
+            let body = self.parse_block()?;
+            return Ok(Stmt::For(name, iter, body, ln));
+        }
+        if self.at_kw("return") {
+            let ln = self.line();
+            self.advance();
+            let expr = if *self.peek() == Tok::Newline
+                || *self.peek() == Tok::RBrace
+                || *self.peek() == Tok::Eof
+            {
+                None
+            } else {
+                Some(self.parse_expression()?)
+            };
+            return Ok(Stmt::Return(expr, ln));
+        }
+        if self.at_kw("break") {
+            let ln = self.line();
+            self.advance();
+            return Ok(Stmt::Break(ln));
+        }
+        if self.at_kw("continue") {
+            let ln = self.line();
+            self.advance();
+            return Ok(Stmt::Continue(ln));
+        }
+        if self.at_kw("use")
+            || self.at_kw("agent")
+            || self.at_kw("goal")
+            || self.at_kw("intent")
+            || self.at_kw("capability")
         {
             return Err(format!(
                 "line {}: the '{}' statement is not in the queue-15 bootstrap subset yet",
                 self.line(),
                 self.peek_line_kw()
             ));
+        }
+        // Assignment statement: NAME followed by '=' or '[' (not '==',
+        // which the lexer emits as one token). Indexed targets collect
+        // '[ expr ]' groups, then '=' and the value expression.
+        if let Tok::Name(n) = self.peek().clone() {
+            match self.peek_at(1).clone() {
+                Tok::Op(op) if op == "=" => {
+                    let ln = self.line();
+                    self.advance();
+                    self.advance();
+                    let expr = self.parse_expression()?;
+                    return Ok(Stmt::Assign(n, expr, ln));
+                }
+                Tok::LBracket => {
+                    let ln = self.line();
+                    self.advance(); // the NAME
+                    let mut idxs: Vec<Expr> = Vec::new();
+                    while *self.peek() == Tok::LBracket {
+                        self.advance();
+                        idxs.push(self.parse_expression()?);
+                        self.expect_op("]")?;
+                    }
+                    self.expect_op("=")?;
+                    let value = self.parse_expression()?;
+                    return Ok(Stmt::AssignIndex(n, idxs, value, ln));
+                }
+                _ => {}
+            }
         }
         let expr = self.parse_expression()?;
         Ok(Stmt::Expr(expr))
@@ -433,6 +709,25 @@ impl Parser {
             Tok::Kw(k) => k.clone(),
             _ => String::from("?"),
         }
+    }
+
+    // 'else if' nests: the nested if becomes a one-statement block,
+    // exactly like the host parser.
+    fn parse_if(&mut self) -> Result<Stmt, PErr> {
+        self.advance(); // 'if'
+        let cond = self.parse_expression()?;
+        let then_body = self.parse_block()?;
+        self.skip_newlines();
+        let mut else_body = None;
+        if self.at_kw("else") {
+            self.advance();
+            if self.at_kw("if") {
+                else_body = Some(vec![self.parse_if()?]);
+            } else {
+                else_body = Some(self.parse_block()?);
+            }
+        }
+        Ok(Stmt::If(cond, then_body, else_body))
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>, PErr> {
@@ -460,11 +755,10 @@ impl Parser {
     fn parse_or(&mut self) -> Result<Expr, PErr> {
         let mut left = self.parse_and()?;
         while self.at_kw("or") {
-            let line = self.line();
+            let ln = self.line();
             self.advance();
             let right = self.parse_and()?;
-            left = Expr::Bin("or".into(), Box::new(left), Box::new(right));
-            let _ = line;
+            left = Expr::Bin("or".into(), Box::new(left), Box::new(right), ln);
         }
         Ok(left)
     }
@@ -472,18 +766,20 @@ impl Parser {
     fn parse_and(&mut self) -> Result<Expr, PErr> {
         let mut left = self.parse_not()?;
         while self.at_kw("and") {
+            let ln = self.line();
             self.advance();
             let right = self.parse_not()?;
-            left = Expr::Bin("and".into(), Box::new(left), Box::new(right));
+            left = Expr::Bin("and".into(), Box::new(left), Box::new(right), ln);
         }
         Ok(left)
     }
 
     fn parse_not(&mut self) -> Result<Expr, PErr> {
         if self.at_kw("not") {
+            let ln = self.line();
             self.advance();
             let inner = self.parse_not()?;
-            return Ok(Expr::Un("not".into(), Box::new(inner)));
+            return Ok(Expr::Un("not".into(), Box::new(inner), ln));
         }
         self.parse_compare()
     }
@@ -495,9 +791,10 @@ impl Parser {
                 Tok::Op(o) if o == "==" || o == "!=" || o == "<" || o == "<=" || o == ">" || o == ">=" => o.clone(),
                 _ => break,
             };
+            let ln = self.line();
             self.advance();
             let right = self.parse_add()?;
-            left = Expr::Bin(op, Box::new(left), Box::new(right));
+            left = Expr::Bin(op, Box::new(left), Box::new(right), ln);
         }
         Ok(left)
     }
@@ -509,9 +806,10 @@ impl Parser {
                 Tok::Op(o) if o == "+" || o == "-" => o.clone(),
                 _ => break,
             };
+            let ln = self.line();
             self.advance();
             let right = self.parse_mul()?;
-            left = Expr::Bin(op, Box::new(left), Box::new(right));
+            left = Expr::Bin(op, Box::new(left), Box::new(right), ln);
         }
         Ok(left)
     }
@@ -523,18 +821,20 @@ impl Parser {
                 Tok::Op(o) if o == "*" || o == "/" || o == "%" => o.clone(),
                 _ => break,
             };
+            let ln = self.line();
             self.advance();
             let right = self.parse_unary()?;
-            left = Expr::Bin(op, Box::new(left), Box::new(right));
+            left = Expr::Bin(op, Box::new(left), Box::new(right), ln);
         }
         Ok(left)
     }
 
     fn parse_unary(&mut self) -> Result<Expr, PErr> {
         if self.at_op("-") {
+            let ln = self.line();
             self.advance();
             let inner = self.parse_unary()?;
-            return Ok(Expr::Un("-".into(), Box::new(inner)));
+            return Ok(Expr::Un("-".into(), Box::new(inner), ln));
         }
         self.parse_postfix()
     }
@@ -543,12 +843,13 @@ impl Parser {
         let mut node = self.parse_atom()?;
         loop {
             if *self.peek() == Tok::LBracket {
+                let ln = self.line();
                 self.advance();
                 self.skip_newlines();
                 let idx = self.parse_expression()?;
                 self.skip_newlines();
                 self.expect_op("]")?;
-                node = Expr::Index(Box::new(node), Box::new(idx));
+                node = Expr::Index(Box::new(node), Box::new(idx), ln);
             } else {
                 break;
             }
@@ -575,6 +876,7 @@ impl Parser {
                 Ok(Expr::Null)
             }
             Tok::Name(n) => {
+                let ln = self.line();
                 self.advance();
                 if *self.peek() == Tok::LParen {
                     self.advance();
@@ -598,9 +900,9 @@ impl Parser {
                         }
                         return Err(format!("line {}: expected ',' or ')' in call to {}", self.line(), n));
                     }
-                    Ok(Expr::Call(n, args))
+                    Ok(Expr::Call(n, args, ln))
                 } else {
-                    Ok(Expr::Var(n))
+                    Ok(Expr::Var(n, ln))
                 }
             }
             Tok::LParen => {
@@ -644,8 +946,11 @@ impl Parser {
                         self.advance();
                         break;
                     }
+                    // The host accepts both string tokens and bare names
+                    // as map keys.
                     let key = match self.advance() {
                         Tok::Str(s) => s,
+                        Tok::Name(n) => n,
                         other => {
                             return Err(format!(
                                 "line {}: map key must be a string, got {:?}",
@@ -679,7 +984,7 @@ impl Parser {
 }
 
 // ---------------------------------------------------------------------------
-// Evaluator (tree-walking; scopes are a stack of name bindings)
+// Evaluator (tree-walking; scopes are shared frames, closures by Rc)
 // ---------------------------------------------------------------------------
 
 #[derive(Debug)]
@@ -694,62 +999,305 @@ impl RuntimeError {
     }
 }
 
+// The host's BruhError str includes the line prefix ("line N: msg"),
+// so all top-level error printing goes through Display.
+impl std::fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "line {}: {}", self.line, self.msg)
+    }
+}
+
 struct Engine {
-    scopes: Vec<Vec<(String, Value)>>,
+    frames: Vec<Frame>,
+    loop_depth: usize,
+    call_depth: usize,
 }
 
 impl Engine {
     fn new() -> Self {
-        Engine { scopes: vec![Vec::new()] }
+        Engine {
+            frames: vec![Rc::new(RefCell::new(Vec::new()))],
+            loop_depth: 0,
+            call_depth: 0,
+        }
     }
 
+    // define() writes to the current frame only (host Env.define).
     fn define(&mut self, name: &str, value: Value) {
-        self.scopes.last_mut().unwrap().push((name.to_string(), value));
+        let mut vars = self.frames.last_mut().unwrap().borrow_mut();
+        if let Some(slot) = vars.iter_mut().find(|(n, _)| n == name) {
+            slot.1 = value;
+        } else {
+            vars.push((name.to_string(), value));
+        }
     }
 
     fn lookup(&self, name: &str) -> Option<Value> {
-        for scope in self.scopes.iter().rev() {
-            if let Some((_, v)) = scope.iter().rev().find(|(n, _)| n == name) {
+        for frame in self.frames.iter().rev() {
+            let vars = frame.borrow();
+            if let Some((_, v)) = vars.iter().rev().find(|(n, _)| n == name) {
                 return Some(v.clone());
             }
         }
         None
     }
 
-    fn run_program(&mut self, stmts: &[Stmt]) -> Result<(), RuntimeError> {
-        for st in stmts {
-            self.exec_stmt(st)?;
+    // set() walks frames innermost-first and writes the innermost
+    // existing binding (host Env.set).
+    fn set(&mut self, name: &str, value: Value, line: usize) -> Result<(), RuntimeError> {
+        for frame in self.frames.iter().rev() {
+            let mut vars = frame.borrow_mut();
+            if let Some(slot) = vars.iter_mut().find(|(n, _)| n == name) {
+                slot.1 = value;
+                return Ok(());
+            }
         }
-        Ok(())
+        Err(RuntimeError::new(
+            format!(
+                "cannot assign to undefined variable '{}'; use 'let'",
+                name
+            ),
+            line,
+        ))
     }
 
-    fn exec_stmt(&mut self, st: &Stmt) -> Result<(), RuntimeError> {
+    // _lookup_function: nearest binding that is a function; a
+    // non-function binding of the same name is skipped, search
+    // continues outward (host semantics).
+    fn lookup_fn(&self, name: &str) -> Option<Rc<FnDef>> {
+        for frame in self.frames.iter().rev() {
+            let vars = frame.borrow();
+            if let Some((_, Value::Fn(f))) = vars.iter().rev().find(|(n, _)| n == name) {
+                return Some(f.clone());
+            }
+        }
+        None
+    }
+
+    fn run_program(&mut self, stmts: &[Stmt]) -> Result<Ctrl, RuntimeError> {
+        for st in stmts {
+            match self.exec_stmt(st)? {
+                Ctrl::Normal => {}
+                other => return Ok(other),
+            }
+        }
+        Ok(Ctrl::Normal)
+    }
+
+    fn exec_stmt(&mut self, st: &Stmt) -> Result<Ctrl, RuntimeError> {
         match st {
             Stmt::Let(name, expr) => {
-                let line = 0;
-                let v = self.eval(expr, line)?;
+                let v = self.eval(expr)?;
                 self.define(name, v);
-                Ok(())
+                Ok(Ctrl::Normal)
             }
-            Stmt::Expr(expr) => {
-                self.eval(expr, 0)?;
-                Ok(())
+            Stmt::Assign(name, expr, ln) => {
+                let v = self.eval(expr)?;
+                self.set(name, v, *ln)?;
+                Ok(Ctrl::Normal)
+            }
+            Stmt::AssignIndex(name, idx_exprs, expr, ln) => {
+                // Evaluation order matches the host: all indexes, then
+                // the value, then the container lookup, then exactly
+                // one write. Any failure before the write leaves the
+                // container untouched.
+                let mut idxs = Vec::new();
+                for e in idx_exprs {
+                    idxs.push(self.eval(e)?);
+                }
+                let value = self.eval(expr)?;
+                let mut obj = self.lookup(name).ok_or_else(|| {
+                    RuntimeError::new(format!("undefined variable '{}'", name), *ln)
+                })?;
+                for i in &idxs[..idxs.len() - 1] {
+                    obj = read_index(&obj, i).map_err(|m| RuntimeError::new(m, *ln))?;
+                }
+                write_index(&mut obj, idxs.last().unwrap(), value)
+                    .map_err(|m| RuntimeError::new(m, *ln))?;
+                self.set(name, obj, *ln)?;
+                Ok(Ctrl::Normal)
+            }
+            Stmt::If(cond, then_body, else_body) => {
+                let c = self.eval(cond)?;
+                if truthy(&c) {
+                    self.exec_block(then_body)
+                } else if let Some(eb) = else_body {
+                    self.exec_block(eb)
+                } else {
+                    Ok(Ctrl::Normal)
+                }
+            }
+            Stmt::While(cond, body) => {
+                self.loop_depth += 1;
+                let result = self.run_while(cond, body);
+                self.loop_depth -= 1;
+                result
+            }
+            Stmt::For(name, iter_expr, body, ln) => {
+                let iterable = self.eval(iter_expr)?;
+                let items = match iterable {
+                    Value::List(l) => l,
+                    other => {
+                        return Err(RuntimeError::new(
+                            format!("for-in expects a list, got {}", stringify(&other)),
+                            *ln,
+                        ))
+                    }
+                };
+                self.loop_depth += 1;
+                let mut result = Ok(Ctrl::Normal);
+                for item in items {
+                    // The loop variable lives in the frame surrounding
+                    // the block, redefined each iteration (host does
+                    // env.define in the enclosing env).
+                    self.define(name, item);
+                    match self.exec_block(body) {
+                        Ok(Ctrl::Break(_)) => break,
+                        Ok(Ctrl::Continue(_)) => continue,
+                        Ok(Ctrl::Return(v)) => {
+                            result = Ok(Ctrl::Return(v));
+                            break;
+                        }
+                        Ok(Ctrl::Normal) => {}
+                        Err(e) => {
+                            result = Err(e);
+                            break;
+                        }
+                    }
+                }
+                self.loop_depth -= 1;
+                result
+            }
+            Stmt::Fn(name, params, body, ln) => {
+                let f = Rc::new(FnDef {
+                    name: name.clone(),
+                    params: params.clone(),
+                    body: body.clone(),
+                    captured: self.frames.clone(),
+                    line: *ln,
+                });
+                self.define(name, Value::Fn(f));
+                Ok(Ctrl::Normal)
+            }
+            Stmt::Return(expr, ln) => {
+                if self.call_depth == 0 {
+                    return Err(RuntimeError::new("'return' outside of a function", *ln));
+                }
+                let v = match expr {
+                    Some(e) => self.eval(e)?,
+                    None => Value::Null,
+                };
+                Ok(Ctrl::Return(v))
+            }
+            Stmt::Break(ln) => {
+                if self.loop_depth == 0 {
+                    return Err(RuntimeError::new("'break' outside of a loop", *ln));
+                }
+                Ok(Ctrl::Break(*ln))
+            }
+            Stmt::Continue(ln) => {
+                if self.loop_depth == 0 {
+                    return Err(RuntimeError::new("'continue' outside of a loop", *ln));
+                }
+                Ok(Ctrl::Continue(*ln))
             }
             Stmt::Try(body, fallback) => match self.exec_block(body) {
-                Ok(_) => Ok(()),
-                Err(_) => self.exec_block(fallback),
+                // Only Err is caught; Break/Continue/Return propagate
+                // through try, like the host. The err binding is the
+                // host's str(exc), which includes the line prefix.
+                Ok(c) => Ok(c),
+                Err(e) => {
+                    self.define("err", Value::Str(e.to_string()));
+                    match fallback {
+                        Fallback::Block(stmts) => self.exec_block(stmts),
+                        Fallback::Expr(expr) => {
+                            self.eval(expr)?;
+                            Ok(Ctrl::Normal)
+                        }
+                    }
+                }
             },
+            Stmt::Expr(expr) => {
+                self.eval(expr)?;
+                Ok(Ctrl::Normal)
+            }
         }
     }
 
-    fn exec_block(&mut self, stmts: &[Stmt]) -> Result<(), RuntimeError> {
-        self.scopes.push(Vec::new());
+    fn run_while(&mut self, cond: &Expr, body: &[Stmt]) -> Result<Ctrl, RuntimeError> {
+        while truthy(&self.eval(cond)?) {
+            match self.exec_block(body)? {
+                Ctrl::Break(_) => break,
+                Ctrl::Continue(_) => continue,
+                Ctrl::Return(v) => return Ok(Ctrl::Return(v)),
+                Ctrl::Normal => {}
+            }
+        }
+        Ok(Ctrl::Normal)
+    }
+
+    fn exec_block(&mut self, stmts: &[Stmt]) -> Result<Ctrl, RuntimeError> {
+        self.frames.push(Rc::new(RefCell::new(Vec::new())));
         let result = self.run_program(stmts);
-        self.scopes.pop();
+        self.frames.pop();
         result
     }
 
-    fn eval(&mut self, expr: &Expr, line: usize) -> Result<Value, RuntimeError> {
+    fn call_function(&mut self, f: &Rc<FnDef>, args: Vec<Value>) -> Result<Value, RuntimeError> {
+        if args.len() != f.params.len() {
+            return Err(RuntimeError::new(
+                format!(
+                    "{}() takes {} arguments, got {}",
+                    f.name,
+                    f.params.len(),
+                    args.len()
+                ),
+                f.line,
+            ));
+        }
+        // The call frame sits on top of the closure's captured frames,
+        // shared by Rc, so closures mutate their defining environment
+        // by reference like the host.
+        let saved = std::mem::replace(&mut self.frames, f.captured.clone());
+        self.frames.push(Rc::new(RefCell::new(Vec::new())));
+        for (p, a) in f.params.iter().zip(args.into_iter()) {
+            self.define(p, a);
+        }
+        self.call_depth += 1;
+        let mut out: Result<Value, RuntimeError> = Ok(Value::Null);
+        for st in f.body.iter() {
+            match self.exec_stmt(st) {
+                Ok(Ctrl::Return(v)) => {
+                    out = Ok(v);
+                    break;
+                }
+                Ok(Ctrl::Break(l)) => {
+                    out = Err(RuntimeError::new(
+                        format!("'break' cannot escape function '{}'", f.name),
+                        l,
+                    ));
+                    break;
+                }
+                Ok(Ctrl::Continue(l)) => {
+                    out = Err(RuntimeError::new(
+                        format!("'continue' cannot escape function '{}'", f.name),
+                        l,
+                    ));
+                    break;
+                }
+                Ok(Ctrl::Normal) => {}
+                Err(e) => {
+                    out = Err(e);
+                    break;
+                }
+            }
+        }
+        self.call_depth -= 1;
+        self.frames = saved;
+        out
+    }
+
+    fn eval(&mut self, expr: &Expr) -> Result<Value, RuntimeError> {
         match expr {
             Expr::Num(v, is_int) => {
                 if *is_int {
@@ -761,26 +1309,26 @@ impl Engine {
             Expr::Str(s) => Ok(Value::Str(s.clone())),
             Expr::Bool(b) => Ok(Value::Bool(*b)),
             Expr::Null => Ok(Value::Null),
-            Expr::Var(name) => self
-                .lookup(name)
-                .ok_or_else(|| RuntimeError::new(format!("undefined variable {:?}", name), line)),
+            Expr::Var(name, ln) => self.lookup(name).ok_or_else(|| {
+                RuntimeError::new(format!("undefined variable '{}'", name), *ln)
+            }),
             Expr::List(items) => {
                 // EX-3: left to right, once each.
                 let mut out = Vec::new();
                 for it in items {
-                    out.push(self.eval(it, line)?);
+                    out.push(self.eval(it)?);
                 }
                 Ok(Value::List(out))
             }
             Expr::Map(pairs) => {
                 let mut out = Vec::new();
                 for (k, v) in pairs {
-                    out.push((k.clone(), self.eval(v, line)?));
+                    out.push((k.clone(), self.eval(v)?));
                 }
                 Ok(Value::Map(out))
             }
-            Expr::Un(op, inner) => {
-                let v = self.eval(inner, line)?;
+            Expr::Un(op, inner, ln) => {
+                let v = self.eval(inner)?;
                 if op == "-" {
                     match as_number(&v) {
                         Some(n) => Ok(match v {
@@ -789,61 +1337,42 @@ impl Engine {
                         }),
                         None => Err(RuntimeError::new(
                             format!("unary '-' expects a number, got {}", stringify(&v)),
-                            line,
+                            *ln,
                         )),
                     }
                 } else {
                     Ok(Value::Bool(!truthy(&v)))
                 }
             }
-            Expr::Bin(op, l, r) => self.eval_bin(op, l, r, line),
-            Expr::Index(obj, idx) => {
-                let o = self.eval(obj, line)?;
-                let i = self.eval(idx, line)?;
-                match (&o, &i) {
-                    (Value::List(items), Value::Int(n)) => {
-                        if *n < 0 || *n as usize >= items.len() {
-                            Err(RuntimeError::new("index out of range", line))
-                        } else {
-                            Ok(items[*n as usize].clone())
-                        }
-                    }
-                    (Value::Map(pairs), Value::Str(k)) => pairs
-                        .iter()
-                        .find(|(key, _)| key == k)
-                        .map(|(_, v)| v.clone())
-                        .ok_or_else(|| {
-                            RuntimeError::new(format!("map has no key {:?}", k), line)
-                        }),
-                    _ => Err(RuntimeError::new(
-                        format!("cannot index {} with {}", type_name(&o), type_name(&i)),
-                        line,
-                    )),
-                }
+            Expr::Bin(op, l, r, ln) => self.eval_bin(op, l, r, *ln),
+            Expr::Index(obj, idx, ln) => {
+                let o = self.eval(obj)?;
+                let i = self.eval(idx)?;
+                read_index(&o, &i).map_err(|m| RuntimeError::new(m, *ln))
             }
-            Expr::Call(name, args) => self.eval_call(name, args, line),
+            Expr::Call(name, args, ln) => self.eval_call(name, args, *ln),
         }
     }
 
     fn eval_bin(&mut self, op: &str, le: &Expr, re: &Expr, line: usize) -> Result<Value, RuntimeError> {
         if op == "and" {
-            let left = self.eval(le, line)?;
+            let left = self.eval(le)?;
             return if truthy(&left) {
-                self.eval(re, line)
+                self.eval(re)
             } else {
                 Ok(left)
             };
         }
         if op == "or" {
-            let left = self.eval(le, line)?;
+            let left = self.eval(le)?;
             return if truthy(&left) {
                 Ok(left)
             } else {
-                self.eval(re, line)
+                self.eval(re)
             };
         }
-        let left = self.eval(le, line)?;
-        let right = self.eval(re, line)?;
+        let left = self.eval(le)?;
+        let right = self.eval(re)?;
 
         if op == "==" {
             return Ok(Value::Bool(eq_values(&left, &right)));
@@ -893,7 +1422,7 @@ impl Engine {
                 return Ok(Value::List(out));
             }
             if is_number(&left) && is_number(&right) {
-                return Ok(arith(&left, &right, "+", line)?);
+                return arith(&left, &right, "+", line);
             }
             return Err(RuntimeError::new(
                 format!("cannot add {} and {}", stringify(&left), stringify(&right)),
@@ -904,24 +1433,34 @@ impl Engine {
             if !is_number(&left) || !is_number(&right) {
                 let bad = if !is_number(&left) { &left } else { &right };
                 return Err(RuntimeError::new(
-                    format!("operator {:?} expects numbers, got {}", op, stringify(bad)),
+                    format!(
+                        "operator {:?} expects numbers, got {}",
+                        op,
+                        stringify(bad)
+                    ),
                     line,
                 ));
             }
             return arith(&left, &right, op, line);
         }
-        Err(RuntimeError::new(format!("unknown operator {:?}", op), line))
+        Err(RuntimeError::new(
+            format!("unknown operator {:?}", op),
+            line,
+        ))
     }
 
     fn eval_call(&mut self, name: &str, args: &[Expr], line: usize) -> Result<Value, RuntimeError> {
         let mut vals = Vec::new();
         for a in args {
-            vals.push(self.eval(a, line)?);
+            vals.push(self.eval(a)?);
         }
         match name {
             "print" => {
                 if vals.len() != 1 {
-                    return Err(RuntimeError::new("print() expects 1 argument", line));
+                    return Err(RuntimeError::new(
+                        format!("print() takes 1-1 arguments, got {}", vals.len()),
+                        line,
+                    ));
                 }
                 let text = stringify(&vals[0]);
                 println!("{}", text);
@@ -929,13 +1468,19 @@ impl Engine {
             }
             "str" => {
                 if vals.len() != 1 {
-                    return Err(RuntimeError::new("str() expects 1 argument", line));
+                    return Err(RuntimeError::new(
+                        format!("str() takes 1-1 arguments, got {}", vals.len()),
+                        line,
+                    ));
                 }
                 Ok(Value::Str(stringify(&vals[0])))
             }
             "len" => {
                 if vals.len() != 1 {
-                    return Err(RuntimeError::new("len() expects 1 argument", line));
+                    return Err(RuntimeError::new(
+                        format!("len() takes 1-1 arguments, got {}", vals.len()),
+                        line,
+                    ));
                 }
                 match &vals[0] {
                     Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
@@ -948,7 +1493,10 @@ impl Engine {
             }
             "num" => {
                 if vals.len() != 1 {
-                    return Err(RuntimeError::new("num() expects 1 argument", line));
+                    return Err(RuntimeError::new(
+                        format!("num() takes 1-1 arguments, got {}", vals.len()),
+                        line,
+                    ));
                 }
                 match &vals[0] {
                     Value::Int(_) | Value::Float(_) => Ok(vals[0].clone()),
@@ -959,15 +1507,29 @@ impl Engine {
                         if let Ok(f) = s.trim().parse::<f64>() {
                             return Ok(Value::Float(f));
                         }
-                        Err(RuntimeError::new(format!("num(): cannot parse {:?}", s), line))
+                        Err(RuntimeError::new(
+                            format!("num(): cannot parse '{}'", s),
+                            line,
+                        ))
                     }
                     other => Err(RuntimeError::new(
-                        format!("num(): cannot parse {:?}", stringify(other)),
+                        format!("num(): cannot parse '{}'", stringify(other)),
                         line,
                     )),
                 }
             }
-            other => Err(RuntimeError::new(format!("unknown function {:?}", other), line)),
+            _ => {
+                // Builtins take precedence, then user functions; a
+                // non-function binding under the same name is skipped
+                // and the search continues outward (host semantics).
+                if let Some(f) = self.lookup_fn(name) {
+                    return self.call_function(&f, vals);
+                }
+                Err(RuntimeError::new(
+                    format!("unknown function or capability '{}'", name),
+                    line,
+                ))
+            }
         }
     }
 }
@@ -1060,8 +1622,11 @@ fn main() {
         }
     };
     let mut engine = Engine::new();
+    // Host errors stringify as "line N: <message>" (BruhError carries a
+    // line), and RuntimeError's Display mirrors that, so the differential
+    // harness compares error text byte-for-byte.
     if let Err(err) = engine.run_program(&stmts) {
-        eprintln!("Error: line {}: {}", err.line, err.msg);
+        eprintln!("Error: {}", err);
         exit(1);
     }
     exit(0);

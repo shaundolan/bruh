@@ -22,6 +22,20 @@ FIXTURES = [
     os.path.join(ROOT, "tests", "conformance", "fixtures", "arithmetic.bru"),
     os.path.join(ROOT, "tests", "conformance", "fixtures", "strings.bru"),
     os.path.join(ROOT, "tests", "conformance", "fixtures", "map_literal.bru"),
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "lists.bru"),
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "list_index_assign.bru"),
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "loops.bru"),
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "break_stmt.bru"),
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "for_loop.bru"),
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "recursion.bru"),
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "scope.bru"),
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "truthiness.bru"),
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "truthiness_empty_list.bru"),
+    # Error-path fixtures: both sides must fail with identical
+    # "Error: line N: <message>" text (host BruhError line prefixes).
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "error_division_by_zero.bru"),
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "error_index_out_of_range.bru"),
+    os.path.join(ROOT, "tests", "conformance", "fixtures", "error_str_num_concat.bru"),
     os.path.join(ROOT, "native", "fixtures", "stage2_representation.bru"),
 ]
 
@@ -76,7 +90,9 @@ def main():
         name = os.path.relpath(path, ROOT).replace(os.sep, "/")
         host_status, host_text = host_run(path)
         nat_status, nat_text = native_run(exe, path)
-        if host_status == "ok" and host_text == nat_text and nat_status == "ok":
+        # Error fixtures pass when both engines fail with identical
+        # status and text; success fixtures require both to succeed.
+        if host_status == nat_status and host_text == nat_text:
             print("PASS  %s" % name)
         else:
             failures += 1

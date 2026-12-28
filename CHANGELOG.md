@@ -28,6 +28,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Queue 15 increment 2: control flow, user functions, and
+  host-exact error reporting in the native runtime. `bruh.exe` now
+  runs if/else, while, for-in, and break/continue (loop-depth
+  guarded, cannot escape a function boundary, matching the host's
+  outside-of-a-loop checks), user `fn` with live closures (frames
+  shared by `Rc`, so captured state mutates by reference like the
+  host's `Env` chain), and assignment to existing names plus index
+  assignment. Runtime errors now carry the line of the node's first
+  token under the host parser's convention (statement keyword/name
+  line; bin/un operator line; index '[' line; call name line; arity
+  errors at the function's definition line) and print as the host's
+  "Error: line N: message", including try/fallback's `err` binding,
+  which gets the full text with line prefix. Builtin arity errors
+  use the host's takes-min-max-arguments format and type names
+  match Python's. `native/run_differential.py` grew to 16 fixtures -
+  12 behavioral plus 3 error-path plus stage2_representation - all
+  byte-identical against the oracle. Remaining limits are recorded
+  in the crate header: only print/str/len/num builtins so far,
+  container aliasing divergence, and float repr caveats.
+
 - Queue 15 opened: native bootstrap runtime. `native/bruh` is a
   zero-dependency Rust crate whose `bruh.exe` executes basic `.bru`
   programs with no Python involved (AST-walking stage of the spec's

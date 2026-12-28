@@ -121,8 +121,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build interpreters through it, so a host can swap in a registry that
   preserves its own restrictions while resetting per-session state
   (queue item 02).
+- Dual-engine conformance suite (queue item 08): `tests/conformance/` holds a
+  `manifest.json` of expected observations for 24 fixture programs, run on
+  both the Python host and the self-hosted `bruh0` interpreter by
+  `tests/conformance/run_conformance.py` (zero dependencies, exit 1 on any
+  mismatch). 12 fixtures must behave identically on both engines (recursion,
+  scope, truthiness, short-circuiting, arithmetic, loops, strings, lists,
+  division by zero, out-of-range index, `error()`, `str()`/number
+  concatenation); 12 divergent fixtures each isolate exactly one documented
+  difference. The manifest tracks host-only features (for-in, break/continue,
+  maps, try/fallback, sort/range/map/filter/reduce/keys, escaping closures,
+  agents/goals, `use`, empty-list falsiness) and bruh0-only features (index
+  assignment) explicitly. Errors are compared after stripping `Error:` and
+  `line N:` prefixes.
 
 ### Fixed
+
+- `selfhost/run.py` decided success by matching captured output for
+  `Error: `, so a program that legitimately printed `Error: example` exited
+  non-zero. `run_bruh0_status(source, interp)` now returns the real
+  `bru_run` status (`done`/`error`) separately from printed output, and the
+  CLI exits accordingly; `run_bruh0` keeps its text interface (queue item
+  08).
 
 - `bruh.analysis.inspect_source` no longer crashes on a `try` whose
   fallback is a plain expression (previously treated as a block), and

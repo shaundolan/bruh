@@ -4,6 +4,69 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## Conformance suite + selfhost status fix (2026-12-28)
+
+- **Completed:** queue item 08, parts 1 and 2. Part 1: `selfhost/run.py`
+  decided success by pattern-matching captured output for `Error: `, so a
+  successful program that legitimately printed `Error: example` exited 1.
+  `bru_run()` already returns a real status as its value; the new
+  `run_bruh0_status(source, interp)` returns `(status, output)` and `main()`
+  exits 0 only on `done`, while `run_bruh0()` keeps its text interface
+  (commit d4bda7b, +3 tests). Part 2: `tests/conformance/` now holds a
+  manifest-driven dual-engine check. `manifest.json` records, for 24 fixture
+  programs, the expected observation on each engine (host: `output` or
+  `error_contains`; bruh0: `output` or `output_contains`), an agreement class
+  (`same` / `divergent`), and explicit host-only and bruh0-only feature
+  lists. `run_conformance.py` (zero dependencies) runs every fixture on a
+  fresh host interpreter and on one shared bruh0 instance, normalizes errors
+  by stripping `Error: ` and `line N: ` prefixes, and exits 1 on any
+  mismatch. 12 fixtures pass identically on both engines (recursion, scope,
+  truthiness, short-circuiting, arithmetic, loops, strings, lists, division
+  by zero, out-of-range index, `error()`, str/number concatenation); 12
+  divergent fixtures each isolate exactly one documented difference, which is
+  the roadmap-08 exit criterion: differences enumerated with minimal
+  examples.
+
+- **Files changed:** `selfhost/run.py`, `tests/test_bruh.py` (d4bda7b);
+  `tests/conformance/manifest.json`, `tests/conformance/run_conformance.py`,
+  `tests/conformance/fixtures/*.bru` (12),
+  `tests/conformance/fixtures/divergent/*.bru` (12).
+
+- **Method:** probe first. A throwaway dual-engine probe ran every candidate
+  program on both engines before any expectation was written down, so every
+  manifest value is an observed result, not a guess. That caught two wrong
+  assumptions early: index assignment is a host *parse* error (bruh0-only),
+  and bruh0-level failures surface inside bruh0 as status `error` with the
+  text in its output, not as host exceptions.
+
+- **Key divergences (all enumerated in the manifest):** empty list/map is
+  falsy on the host but truthy in bruh0; index assignment works only in
+  bruh0; `for`, `break`/`continue`, maps, `try`, `sort`/`range`/`map`/
+  `filter`/`reduce`/`keys`, agents/goals and `use` are host-only; escaping
+  closures work on the host (10) and fail in bruh0 (private frames); four
+  error wordings differ (undefined variable, syntax, unknown function, arity)
+  while behavior agrees.
+
+- **Checks and results:** `python tests\conformance\run_conformance.py` ->
+  24/24 fixtures pass (12 same, 12 divergent), exit 0. Tamper check: with the
+  manifest's fib expectation changed to `fib(10) = 56` the runner exits 1;
+  manifest restored byte-identical (sha256 equal). `python
+  tests\test_bruh.py` -> Ran 201 tests, OK. `python tests\test_web.py` -> Ran
+  21 tests, OK (suite total 222; earlier notes saying 219 are stale). The
+  external review harness was not locatable in this session's environment;
+  it is auxiliary and referenced by no roadmap checkbox, so verification
+  proceeded on the in-repo evidence above. Its path stays out of committed
+  content regardless.
+
+- **Assumption challenged:** I expected the two engines to differ mainly in
+  features. In practice most divergences are wordings or truthiness of empty
+  containers, and the one feature bruh0 has that the host lacks (index
+  assignment) is the smallest candidate for a measured increment back into
+  the host - or for bruh0 to drop - in queue item 08 part 5.
+
+- **Smallest next runnable experiment:** queue item 08 part 3 - the
+  calculator regression-repair experiment with held-out button sequences.
+
 ## Web steering view (2026-12-28)
 
 - **Completed:** queue item 07 - a human can see and steer the flagship

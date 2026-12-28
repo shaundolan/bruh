@@ -393,11 +393,19 @@ bruh/
 tests/
   golden/
     protocol_pairs.json  golden request/response pairs for the agent protocol
-  test_bruh.py      198 tests: lexer, parser, semantics, agentic features, protocol,
+  test_bruh.py      201 tests: lexer, parser, semantics, agentic features, protocol,
                     checkpoints, receipt store, calculator apps, thick client,
                     web bridge, self-hosting
   test_web.py       21 tests: web session manager, HTTP bridge, steering worker
                     (concurrency, reset, dead child, idle eviction, fast input)
+  conformance/
+    manifest.json   expected host + bruh0 observations for 24 fixtures, plus
+                    explicit host-only and bruh0-only feature lists
+    fixtures/       12 programs both engines must run identically
+    fixtures/divergent/
+                    12 minimal programs, one documented difference each
+    run_conformance.py
+                    zero-dep dual-engine runner; exits 1 on any mismatch
 examples/
   assistant.bru     agent + intents + capabilities + goals + maps + audit
   helpers.bru       module loaded via use "helpers.bru"
@@ -431,6 +439,9 @@ set PYTHONPATH=%CD%
 REM full test suite (all must pass, zero failures)
 python tests\test_bruh.py
 python tests\test_web.py
+
+REM dual-engine conformance: 24 fixtures on host + bruh0 (exit 1 on mismatch)
+python tests\conformance\run_conformance.py
 
 REM a single test class
 python -m unittest tests.test_bruh.TestSelfHosted -v

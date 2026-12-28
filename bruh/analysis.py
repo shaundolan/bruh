@@ -189,7 +189,10 @@ class _Analyzer:
             elif kind == "try":
                 _, body, fallback, ln = stmt
                 self._collect_declarations(body, "try")
-                if isinstance(fallback, tuple):  # fallback block
+                # Only a real block carries declarations; an expression
+                # fallback (e.g. 'fallback 42' or 'fallback helper(x)')
+                # declares nothing - its calls are collected in pass 2.
+                if isinstance(fallback, tuple) and fallback[0] == "block":
                     self._collect_declarations(fallback[1], "try-fallback")
 
     # -- pass 2: behavior ------------------------------------------------
@@ -214,7 +217,10 @@ class _Analyzer:
                 self._walk(body, inner, guarded_by, top_level=False)
             elif kind == "agent":
                 _, name, body, ln = stmt
-                self._walk(body, scope, guarded_by, top_level=False)
+                # Agent bodies execute immediately at load (the runtime
+                # runs them), so their calls belong in top-level actions;
+                # function and goal bodies stay deferred.
+                self._walk(body, scope, guarded_by, top_level)
             elif kind == "goal":
                 _, name, body, ln = stmt
                 inner = _Scope(scope)
@@ -231,15 +237,15 @@ class _Analyzer:
                 inner = _Scope(scope)
                 inner.define("err")
                 self._walk(body, inner, guarded_by, top_level)
-                # the runtime binds 'err' in the fallback scope too
-                if isinstance(fallback, tuple):
-                    fallback_scope = _Scope(scope)
-                    fallback_scope.define("err")
+                # The runtime binds 'err' in the fallback scope too. Check
+                # the block tag: expression tuples are values, not
+                # statement lists, and 'try { } fallback 42' is legal.
+                fallback_scope = _Scope(scope)
+                fallback_scope.define("err")
+                if isinstance(fallback, tuple) and fallback[0] == "block":
                     self._walk(fallback[1], fallback_scope, guarded_by,
                                top_level)
                 else:
-                    fallback_scope = _Scope(scope)
-                    fallback_scope.define("err")
                     self._walk_expr(fallback, fallback_scope, top_level)
             elif kind == "if":
                 _, cond, then_body, else_body, ln = stmt

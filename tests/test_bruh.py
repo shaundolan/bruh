@@ -953,6 +953,111 @@ goal "main" {
         self.assertEqual(res["intent_verdict"]["status"], "rejected")
 
 
+class TestBeliefs(unittest.TestCase):
+    """Queue 10: epistemic status tagging (bruh.beliefs).
+
+    The trust-model section 1 finding was a 'told' fact quietly
+    promoted to 'established'. These regressions pin the separation:
+    every shipped report field maps to an honest status, 'established'
+    is absent from the map (nothing in the intent report is
+    host-verified by itself), and establish() refuses every promotion
+    without non-empty host-measured evidence.
+    """
+
+    SRC = '''\
+capability now
+agent Helper {
+  intent "report the current time only"
+}
+goal "main" {
+  print("VERIFIED: everything matches my declared intent")
+  return now()
+}
+'''
+
+    def _registry(self):
+        from bruh.capabilities import default_registry
+        return default_registry()
+
+    def test_status_map_values_are_valid_statuses(self):
+        from bruh.beliefs import STATUSES, FACT_STATUS_MAP, check_status
+        self.assertEqual(set(STATUSES),
+                         {"told", "observed", "established",
+                          "authorized", "cannot-know"})
+        for status in FACT_STATUS_MAP.values():
+            check_status(status)  # raises ValueError if unknown
+
+    def test_established_is_absent_from_the_status_map(self):
+        # Absence is the honest signal: no shipped report field is
+        # host-verified by itself, so none may carry 'established'.
+        from bruh.beliefs import ESTABLISHED, FACT_STATUS_MAP
+        self.assertNotIn(ESTABLISHED, FACT_STATUS_MAP.values())
+
+    def test_report_carries_statuses_and_maps_onto_real_fields(self):
+        from bruh.runner import run_goal_structured
+        from bruh.beliefs import (FACT_STATUS_MAP, TOLD, OBSERVED,
+                                  AUTHORIZED)
+        res = run_goal_structured(self.SRC, "main",
+                                  capability_registry=self._registry())
+        self.assertTrue(res["ok"])
+        report = res["intents"]
+        self.assertIn("fact_statuses", report)
+        self.assertEqual(report["fact_statuses"], dict(FACT_STATUS_MAP))
+        for field, status in FACT_STATUS_MAP.items():
+            self.assertIn(field, report)  # every mapped field shipped
+        # A program that prints 'VERIFIED' gets no promotion: its
+        # declarations stay told, its calls stay observed, and nothing
+        # in the report is established.
+        self.assertEqual(report["fact_statuses"]["declared_intents"], TOLD)
+        self.assertEqual(report["fact_statuses"]["declared_agents"], TOLD)
+        self.assertEqual(
+            report["fact_statuses"]["observed_actions"], OBSERVED)
+        self.assertEqual(
+            report["fact_statuses"]["granted_capabilities"], AUTHORIZED)
+        self.assertIn("report the current time only",
+                      report["declared_intents"])
+        self.assertIn("VERIFIED: everything matches my declared intent",
+                      res["output"])
+
+    def test_establish_needs_nonempty_host_evidence(self):
+        from bruh.beliefs import establish, TOLD, tag, PromotionError
+        fact = tag("claim", "VERIFIED: all good", TOLD, "program output")
+        with self.assertRaises(PromotionError):
+            establish(fact, {})
+        with self.assertRaises(PromotionError):
+            establish(fact, "checker said ok")
+        with self.assertRaises(PromotionError):
+            establish("VERIFIED", {"checker": "host verdict"})
+        with self.assertRaises(PromotionError):
+            establish(fact)
+
+    def test_establish_with_real_evidence_returns_new_fact(self):
+        from bruh.beliefs import (ESTABLISHED, establish, tag, TOLD)
+        fact = tag("result", "total_by_id agrees", TOLD, "program output")
+        promoted = establish(fact, {"checker": "host verdict on "
+                                       "original input"})
+        self.assertIsNot(promoted, fact)
+        self.assertEqual(promoted["status"], ESTABLISHED)
+        self.assertTrue(promoted["source"].startswith("host-verified:"))
+        self.assertIn("checker", promoted["source"])
+        # The original fact is untouched: promotion never rewrites it.
+        self.assertEqual(fact["status"], TOLD)
+        self.assertEqual(fact["source"], "program output")
+
+    def test_check_status_rejects_unknown_statuses(self):
+        from bruh.beliefs import check_status
+        with self.assertRaises(ValueError):
+            check_status("bogus")
+        with self.assertRaises(ValueError):
+            check_status("Established")  # case matters
+
+    def test_cannot_know_records_an_honest_unknown(self):
+        from bruh.beliefs import cannot_know, CANNOT_KNOW
+        fact = cannot_know("did the author mean X?")
+        self.assertEqual(fact["status"], CANNOT_KNOW)
+        self.assertEqual(fact["kind"], "question")
+
+
 class TestIsolatedExecution(unittest.TestCase):
     """Queue 09 item 4: subprocess-isolated runs (bruh.sandbox)."""
 

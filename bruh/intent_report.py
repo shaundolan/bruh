@@ -23,6 +23,7 @@ intent and behavior exists; a policy without host-supplied rules cannot
 detect subtle intent violations.
 """
 
+from .beliefs import FACT_STATUS_MAP
 from .interpreter import BruhError
 
 __all__ = ["IntentPolicyError", "apply_intent_policy", "build_intent_report"]
@@ -67,6 +68,11 @@ def build_intent_report(interp):
         "observed_actions": observed,
         "unused_grants": [name for name in granted if name not in called],
         "ungranted_calls": sorted(called - set(granted)),
+        # Epistemic statuses (trust-model section 6): which shipped
+        # field carries which status, so consumers read statuses and
+        # not raw fields. 'established' is absent by design - nothing
+        # in this report is host-verified by itself.
+        "fact_statuses": dict(FACT_STATUS_MAP),
     }
 
 

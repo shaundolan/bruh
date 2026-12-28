@@ -6,6 +6,26 @@ next runnable experiment. New entries are prepended.
 
 ## Queue 09 begins: tamper-evident audit trail (2026-12-28)
 
+- **Completed (item 4, same session):** OS-level isolation. Decision:
+  ship real subprocess isolation rather than a docs-only analysis.
+  `bruh/sandbox.py` `run_isolated()` runs one goal in a fresh OS process
+  (`bruh/worker.py`) — wall-clock timeout that kills a hung run
+  (regression-tested at 0.5 s), fresh memory per run (regression-proved:
+  a remembered value is invisible to the next process), crash
+  containment via `IsolationError` with never a silent in-process
+  fallback, and no capability smuggling — the worker accepts only a
+  declared policy (`default`/`none`), never a host callable registry,
+  because callables cannot cross the boundary (commit 8bb13ad). Also
+  folded in the deferred runner follow-ups: `run_goal_structured`
+  accepts the monitor `audit_trail` and mirrors events live;
+  `result['audit']` is a deep copy. 5 regression tests
+  (`TestIsolatedExecution`); suite Ran 267 OK, web 21 OK, conformance
+  24/24. Honest boundary kept 🟡 in trust-model §5: a process boundary
+  is not a sandbox (same user, shared filesystem/network), and
+  `experiments.py` stays in-process because the host checker cannot
+  cross the boundary. Process/memory isolation row flipped ❌ → 🟡
+  with the residual gap documented.
+
 - **Completed (item 3, same session):** intent verification. Probe
   confirmed the gap: a program declaring an intent and then printing
   "intent verified: everything matches" reached nothing — the runner

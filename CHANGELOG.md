@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Subprocess-isolated goal runs (queue 09, item 4): `bruh/sandbox.py`
+  `run_isolated()` executes one goal in a fresh OS process
+  (`bruh/worker.py`) with a wall-clock timeout that kills the run, fresh
+  memory per run (regression-proved: a value remembered in one isolated
+  run is invisible to the next), crash containment (`IsolationError`,
+  never a silent in-process fallback), and no capability smuggling -
+  the worker accepts only a declared policy (`default`/`none`), never a
+  host callable registry. Honest boundary, documented in trust-model
+  §5: a process boundary is not a sandbox (same user, shared
+  filesystem); `experiments.py` keeps evaluating candidates in-process
+  because the host checker and live registry cannot cross the
+  boundary. Also folded in deferred runner follow-ups:
+  `run_goal_structured` accepts the monitor `audit_trail` and mirrors
+  events live, and `result['audit']` is now a deep copy. Regression
+  tests: 5 `TestIsolatedExecution` tests.
+
 - Intent report (queue 09, item 3): `bruh/intent_report.py` builds a
   host-side report pairing a program's declared intents, agents and
   granted capabilities with the actions the monitor observed in the audit

@@ -13,8 +13,7 @@
     "sort(), range(), map(), filter(), reduce(), keys() builtins (fixtures/divergent/host_only_sort_range.bru covers sort/range)",
     "escaping closures: a function that outlives its defining call sees the defining environment (fixtures/divergent/escaping_closure.bru); bruh0 snapshots and restores a private frame per call",
     "agents / goals / intents / capabilities / audit statements",
-    "use / module loading",
-    "empty list and empty map are falsy (host truthy()); bruh0 is_truthy falsifies only null, 0 and '' (fixtures/divergent/truthiness_empty_list.bru)"
+    "use / module loading"
   ],
   "bruh0_only_features": [],
   "fixtures": [
@@ -120,12 +119,12 @@
     },
     {
       "name": "truthiness_empty_list",
-      "file": "fixtures/divergent/truthiness_empty_list.bru",
+      "file": "fixtures/truthiness_empty_list.bru",
       "area": "truthiness",
-      "agreement": "divergent",
+      "agreement": "same",
       "host": { "status": "done", "output": "empty list: falsy" },
-      "bruh0": { "status": "done", "output": "empty list: truthy" },
-      "note": "Behavioral divergence: host truthy() treats [] and {} as falsy; bruh0 is_truthy falsifies only null, 0 and ''. Minimal example: if [] { ... }."
+      "bruh0": { "status": "done", "output": "empty list: falsy" },
+      "note": "Was divergent until bruh0 is_truthy falsifies [] as well, aligning bruh0 with the host truthy() rule (docs/language-proposal.md section 5). Empty maps remain unreachable on bruh0 (no map literals)."
     },
     {
       "name": "list_index_assign",

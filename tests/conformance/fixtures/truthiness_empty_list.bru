@@ -1,0 +1,10 @@
+# SHARED: empty-list truthiness.
+# Was a divergence until bruh0's is_truthy learned that an empty list
+# is falsy, aligning it with the host truthy() rule (host and
+# docs/language-proposal.md section 5). bruh0 has no map literals yet,
+# so the empty-map half of the host rule is unreachable on bruh0.
+if [] {
+    print("empty list: truthy")
+} else {
+    print("empty list: falsy")
+}

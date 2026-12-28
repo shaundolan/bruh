@@ -481,6 +481,12 @@ fn is_truthy(v) {
     if v == "" {
         return false
     }
+    # Aligned with the host truthy(): an empty list is falsy
+    # (docs/language-proposal.md section 5). Empty maps are unreachable
+    # here because bruh0 has no map literals yet.
+    if v == [] {
+        return false
+    }
     return true
 }
 

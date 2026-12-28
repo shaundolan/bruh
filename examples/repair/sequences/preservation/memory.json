@@ -1,0 +1,6 @@
+{
+  "name": "memory",
+  "description": "Memory round-trip through reset: 42 stored with m_plus, recalled after reset.",
+  "steps": [["press", 4], ["press", 2], ["equals"], ["m_plus"], ["reset"], ["m_recall"]],
+  "expect": {"display": "42"}
+}

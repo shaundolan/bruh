@@ -1,0 +1,6 @@
+{
+  "name": "zero_arithmetic",
+  "description": "Held out: 0, 7, +, 0, 3, = must show 10. Arithmetic stays correct under the regression because num() ignores leading zeros; only the display regresses. Held-out sequences are not merely retests of the reported bug.",
+  "steps": [["press", 0], ["press", 7], ["set_op", "+"], ["press", 0], ["press", 3], ["equals"]],
+  "expect": {"display": "10"}
+}

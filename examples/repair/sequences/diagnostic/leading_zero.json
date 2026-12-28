@@ -1,0 +1,6 @@
+{
+  "name": "leading_zero",
+  "description": "The reported failure: typing 0 then 5 must show 5, not 05.",
+  "steps": [["press", 0], ["press", 5]],
+  "expect": {"display": "5"}
+}

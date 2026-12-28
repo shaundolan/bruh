@@ -1,0 +1,6 @@
+{
+  "name": "divzero",
+  "description": "Division by zero must still surface an Error display.",
+  "steps": [["press", 5], ["set_op", "/"], ["press", 0], ["equals"]],
+  "expect": {"display_contains": "Error"}
+}

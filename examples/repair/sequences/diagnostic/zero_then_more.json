@@ -1,0 +1,6 @@
+{
+  "name": "zero_then_more",
+  "description": "The reported failure with more digits: 0, 5, 0 must show 50, not 050.",
+  "steps": [["press", 0], ["press", 5], ["press", 0]],
+  "expect": {"display": "50"}
+}

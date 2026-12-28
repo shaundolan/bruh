@@ -1,0 +1,6 @@
+{
+  "name": "backspace",
+  "description": "Backspace deletes exactly one digit: 50 -> 5.",
+  "steps": [["press", 5], ["press", 0], ["back"]],
+  "expect": {"display": "5"}
+}

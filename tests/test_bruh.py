@@ -1149,6 +1149,85 @@ class TestCalculatorApps(unittest.TestCase):
         self.assertIn("recovered as: Error:", "\n".join(interp.output))
 
 
+class TestRepairDriver(unittest.TestCase):
+    """examples/repair: a regression is injected into the calc engine
+    source (canonical file untouched) and candidate patches are scored
+    against diagnostic, preservation and held-out sequences."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        import os
+        cls.root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        driver_path = os.path.join(cls.root, "examples", "repair", "driver.py")
+        spec = importlib.util.spec_from_file_location("repair_driver",
+                                                      driver_path)
+        cls.driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.driver)
+        with open(os.path.join(cls.root, "apps", "calc.bru"),
+                  encoding="utf-8") as fh:
+            cls.canonical = fh.read()
+        with open(os.path.join(cls.root, "examples", "repair",
+                               "candidates.json"), encoding="utf-8") as fh:
+            cls.candidates = {c["name"]: c for c in json.load(fh)}
+
+    def evaluate(self, name):
+        source = self.driver.build_variant(self.candidates[name]["patches"])
+        return self.driver.evaluate(source)
+
+    def test_regression_reproduces_the_reported_failure(self):
+        report = self.driver.evaluate(self.driver.build_variant([]))
+        failed = {spec["name"] for spec, _, ok in report["diagnostic"]
+                  if not ok}
+        self.assertEqual(failed, {"leading_zero", "zero_then_more"})
+
+    def test_anchors_must_occur_exactly_once(self):
+        with self.assertRaises(RuntimeError):
+            self.driver.build_variant(
+                [{"find": "display = display", "replace": "x"}])
+
+    def test_restore_zero_check_passes_every_group(self):
+        report = self.evaluate("restore_zero_check")
+        for group in self.driver.GROUPS:
+            self.assertTrue(all(ok for _, _, ok in report[group]), group)
+
+    def test_numeric_press_fixes_diagnostics_but_breaks_fixtures(self):
+        report = self.evaluate("numeric_press")
+        self.assertTrue(all(ok for _, _, ok in report["diagnostic"]))
+        floats = dict((s["name"], ok) for s, _, ok in report["preservation"])
+        held = dict((s["name"], ok) for s, _, ok in report["heldout"])
+        self.assertFalse(floats["floats"])
+        self.assertFalse(held["zero_decimal"])
+
+    def test_backspace_patch_passes_heldout_but_is_not_a_repair(self):
+        report = self.evaluate("backspace_patch")
+        self.assertFalse(all(ok for _, _, ok in report["diagnostic"]))
+        self.assertTrue(all(ok for _, _, ok in report["heldout"]))
+
+    def test_accept_records_state_and_leaves_engine_untouched(self):
+        import contextlib
+        import io
+        import os
+        driver = self.driver
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                driver.main(["driver.py", "propose", "restore_zero_check"]), 0)
+            self.assertEqual(
+                driver.main(["driver.py", "accept", "restore_zero_check"]), 0)
+        accepted = os.path.join(driver.STATE_DIR, "accepted")
+        with open(os.path.join(accepted, "calc_patched.bru"),
+                  encoding="utf-8") as fh:
+            patched = fh.read()
+        self.assertIn('if display == "0" and dot_used == false {', patched)
+        with open(os.path.join(accepted, "decision.json"),
+                  encoding="utf-8") as fh:
+            decision = json.load(fh)
+        self.assertEqual(decision["candidate"], "restore_zero_check")
+        with open(os.path.join(self.root, "apps", "calc.bru"),
+                  encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), self.canonical)
+
+
 class TestThickClient(unittest.TestCase):
     def test_load_engine_with_host_registry(self):
         import importlib.util

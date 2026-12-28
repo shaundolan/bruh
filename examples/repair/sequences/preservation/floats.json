@@ -1,0 +1,6 @@
+{
+  "name": "floats",
+  "description": "1.5 * 2 = 3 must keep working; float tails must survive digit entry.",
+  "steps": [["press", 1], ["dot"], ["press", 5], ["set_op", "*"], ["press", 2], ["equals"]],
+  "expect": {"display": "3"}
+}

@@ -1,0 +1,6 @@
+{
+  "name": "guard",
+  "description": "After an error, the next operation must start from a reset display.",
+  "steps": [["press", 5], ["set_op", "/"], ["press", 0], ["equals"], ["set_op", "*"]],
+  "expect": {"display": "0"}
+}

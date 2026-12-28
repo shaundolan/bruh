@@ -1,0 +1,7 @@
+{
+  "id": "calc-leading-zero-regression",
+  "summary": "press() stops replacing a leading '0' with a new digit, so displays like '05' leak through. Arithmetic stays correct because num() ignores leading zeros; only the display regresses.",
+  "target": "apps/calc.bru",
+  "find": "if display == \"0\" and dot_used == false {",
+  "replace": "if len(display) == 0 and dot_used == false {"
+}

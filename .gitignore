@@ -60,6 +60,9 @@ run_output.txt
 examples/reconcile/checkpoint.json
 examples/reconcile/receipts.db
 
+# Generated artifacts from examples/repair proposal/acceptance runs.
+examples/repair/state/
+
 # Web steering view state (worker checkpoints, session memory, receipts db).
 # The web view never touches the driver's artifacts; both are regenerable.
 apps/web/state/

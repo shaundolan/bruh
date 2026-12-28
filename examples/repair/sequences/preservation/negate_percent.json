@@ -1,0 +1,6 @@
+{
+  "name": "negate_percent",
+  "description": "Percent divides by 100: 50% = 0.5.",
+  "steps": [["press", 5], ["press", 0], ["percent"]],
+  "expect": {"display": "0.5"}
+}

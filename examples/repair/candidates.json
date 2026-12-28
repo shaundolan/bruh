@@ -1,0 +1,32 @@
+[
+  {
+    "name": "restore_zero_check",
+    "description": "Restore the original leading-zero condition in press(). Fixes the reported diagnostics and leaves every other fixture untouched.",
+    "patches": [
+      {
+        "find": "if len(display) == 0 and dot_used == false {",
+        "replace": "if display == \"0\" and dot_used == false {"
+      }
+    ]
+  },
+  {
+    "name": "numeric_press",
+    "description": "Rewrite digit append numerically as str(num(display) * 10 + num(d)). Fixes the leading-zero diagnostics but discards float tails ('0.' loses its fraction) so the floats fixture regresses to '30'.",
+    "patches": [
+      {
+        "find": "display = display + str(d)",
+        "replace": "display = str(num(display) * 10 + num(d))"
+      }
+    ]
+  },
+  {
+    "name": "backspace_patch",
+    "description": "Change the back() loop bound from len(display) - 1 to len(display) - 2 so backspace deletes two characters. This does not fix the reported leading-zero failure, breaks the backspace preservation fixture, yet passes every held-out sequence - proof that a held-out score alone is not a verdict.",
+    "patches": [
+      {
+        "find": "while i < len(display) - 1",
+        "replace": "while i < len(display) - 2"
+      }
+    ]
+  }
+]

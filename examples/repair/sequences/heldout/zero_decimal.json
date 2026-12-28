@@ -1,0 +1,6 @@
+{
+  "name": "zero_decimal",
+  "description": "Held out: 0 then . then 5 must show 0.5. A numeric-append patch that drops the '.' tail fails here even though it fixes the diagnostics.",
+  "steps": [["press", 0], ["dot"], ["press", 5]],
+  "expect": {"display": "0.5"}
+}

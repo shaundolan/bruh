@@ -1,0 +1,6 @@
+{
+  "name": "addition",
+  "description": "12 + 3 = 15 must keep working.",
+  "steps": [["press", 1], ["press", 2], ["set_op", "+"], ["press", 3], ["equals"]],
+  "expect": {"display": "15"}
+}

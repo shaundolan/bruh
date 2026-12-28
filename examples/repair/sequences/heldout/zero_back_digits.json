@@ -1,0 +1,6 @@
+{
+  "name": "zero_back_digits",
+  "description": "Held out: 0, 5, backspace, 3 must show 3. The regression shows 03; the fresh-flag path and the two-character backspace both land on 3 for different reasons.",
+  "steps": [["press", 0], ["press", 5], ["back"], ["press", 3]],
+  "expect": {"display": "3"}
+}

@@ -252,11 +252,14 @@ script as an argument.)
 
 ## Self-hosting: a bruh interpreter written in bruh
 
-`selfhost/bruh0.bru` is a complete bruh interpreter — lexer, recursive-descent
-parser, and tree-walking evaluator — written entirely in bruh. Running a
-program through it means Python's only job is to load `bruh0.bru` once
-(bootstrap); after that, every token is tokenized and every statement is
-evaluated by bruh code:
+`selfhost/bruh0.bru` is a bruh interpreter — lexer, recursive-descent
+parser, and tree-walking evaluator — written entirely in bruh, covering a
+subset of the language. It is not yet independent of Python: instrumentation
+after the bootstrap load measured 2,464 Python calls to print `6 * 7`, because
+bruh0 itself executes on the Python engine. Python's current role is
+execution engine, not just bootstrap loader; complete independence from Python
+is the explicit objective of queue 14 (`docs/native-architecture.md`). For the
+supported subset, tokenizing and evaluation happen in bruh code:
 
 ```bat
 python selfhost\run.py selfhost\demo.bru
@@ -505,7 +508,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the details and
 
 bruh v0.3 is a working language with a tiny ecosystem — a tree-walking
 interpreter, partially self-hosted (`selfhost/bruh0.bru` runs a subset of bruh
-in bruh, with Python only as the bootstrap loader) — no compiler, no stdlib
+in bruh, but on the Python engine underneath — native independence is the
+open objective of queue 14) — no compiler, no stdlib
 beyond the capability registry. What it *is*: a complete, tested implementation
 of a language whose safety model and introspection are native, so an AI agent
 can load, inspect, restrict, and verify programs in a way Python and Java can

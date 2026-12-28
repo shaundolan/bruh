@@ -1,0 +1,266 @@
+# Queue 14 | Native architecture proposal | Independence from Python
+
+Status: proposal. No native code exists yet; nothing here is runnable.
+This document opens queue 14 and records the decisions, the measured
+dependency inventory, and the second-stage bootstrap investigation that
+motivate it.
+
+## 1. Objective
+
+Complete independence from Python is an explicit architectural
+objective. Python is the reference implementation and bootstrap
+dependency during migration; it is not a permanent architectural
+requirement.
+
+Three distinct ambitions, all pursued, in this order:
+
+| Objective | Meaning |
+| --- | --- |
+| Native runtime | Install and run bruh without Python. |
+| Self-hosting | Implement bruh's compiler and development tools in bruh itself. |
+| Native compilation | Compile bruh applications into standalone executables. |
+
+The existing Python implementation is preserved as a reference oracle
+throughout the migration: an independently implemented engine against
+which every native language decision is tested.
+
+### Why this matters for agents specifically
+
+While Python sits underneath, bruh inherits Python's execution-model
+decisions. A native runtime lets us design around agent requirements
+deliberately: execution budgets enforced by the VM, deterministic
+scheduling and replay, first-class execution snapshots, capability-aware
+memory and information-flow tracking, portable agent execution, parallel
+evaluation of competing solutions, structured failure recovery,
+machine-readable execution evidence, and lightweight deployment.
+
+The trust argument does not favor Python. Trust comes from enforced
+authority and isolation, not from the implementation language
+(NIST's reference-monitor architecture is the right frame). What
+matters is who controls permissions, memory, execution boundaries and
+external effects - and a native core can enforce those boundaries more
+directly than a host interpreter that happens to be Python.
+
+## 2. Python dependency inventory (measured at e5c92b8)
+
+Every Python line in the repository, by role. Counts are lines of
+`.py`, measured after the PR #1 merge.
+
+### Core engine (`bruh/` package - 4,018 lines)
+
+This is what a native runtime must eventually replace or re-implement:
+
+| Module | Lines | Role | Native replacement path |
+| --- | --- | --- | --- |
+| `interpreter.py` | 698 | Tree-walking evaluator, builtins, scoping | Bytecode VM or AST interpreter in the native core |
+| `checkpoints.py` | 528 | Schema 1/2 checkpoints, resume, attempt comparison | Re-implement in bruh (toolchain tier) over native value representation |
+| `experiments.py` | 432 | Manifest-driven experiment runner, comparison modes | Same: bruh-tier toolchain once the runtime exists |
+| `analysis.py` | 400 | Static analysis / inspection | Native toolchain (`bruh inspect`) |
+| `runner.py` | 395 | Agent protocol runner | Native agent runtime (queue 17) |
+| `parser.py` | 355 | Recursive-descent parser | Native parser; self-hosted parser later (queue 18) |
+| `repl.py` | 312 | REPL | Native REPL |
+| `auditlog.py` | 162 | Append-only audit log | Trusted core primitive |
+| `capabilities.py` | 122 | Default capability registry | Trusted core: capabilities live in the engine boundary |
+| `beliefs.py` | 121 | Epistemic status tracking | Pure logic; ports directly, later in bruh |
+| `lexer.py` | 118 | Tokenizer | Native lexer |
+| `store.py` | 106 | Receipt store (sqlite3) | Native store behind a capability |
+| `intent_report.py` | 98 | Intent report assembly | Pure logic; ports directly |
+| `sandbox.py` | 91 | Resource limits | Superseded by VM-enforced budgets |
+| `worker.py` / `__init__.py` | 80 | Plumbing | - |
+
+### Host applications and tools (not engine, replaced last)
+
+| Area | Lines | Note |
+| --- | --- | --- |
+| `tests/` (test_bruh 4,060 + test_web 482 + conformance 185) | ~4,700 | The oracle. Test bodies are Python but assert bruh behavior; conformance fixtures are language-level and portable as-is |
+| `examples/` + `docs/experiments/` drivers | ~1,600 | Demo coordinators; migrate with the toolchain |
+| `apps/` (web bridge, thick client, steering) | ~800 | Window dressing over the engine; unaffected by engine language |
+| `selfhost/run.py` | 75 | The bootstrap loader; its job ends when `bruh.exe` exists |
+
+### Third-party dependencies
+
+None. The engine uses only the Python standard library: `json` (8
+imports), `os` (4), `sys` (3), `copy` (3), `io` (2), `hashlib` (2),
+`contextlib` (2), plus single uses of `datetime`, `time`, `math`,
+`subprocess`, `sqlite3`. Every one has a direct native equivalent, and
+none is a library lock-in. Migration risk is entirely in the engine,
+not in dependencies.
+
+### The bootstrap loader is not the whole story
+
+An earlier README claim held that Python is "only the bootstrap
+loader." Instrumentation after bootstrap completes measured, for a
+single `print(6 * 7)`: 1,936 expression evaluations, 414 statement
+executions, 114 function executions - 2,464 Python calls to print 42.
+Python is the execution engine underneath the bruh-written interpreter.
+The corrected claim, recorded here so the roadmap history stays
+honest: `selfhost/bruh0.bru` runs a subset of the language; full
+language execution still runs on Python.
+
+## 3. Second-stage bootstrap investigation
+
+The genuine second stage - Python runs `bruh0.bru`, which interprets
+`bruh0.bru` again - was reproduced and root-caused at the merge commit
+e5c92b8.
+
+### What works
+
+- `print(6 * 7)` at stage two (inner `bruh0.bru` source with
+  `print(6 * 7)` appended) prints `42`, status `done`. Arithmetic,
+  function definitions, and calls survive one interpreter hop.
+
+### What fails, and why
+
+1. **List/map shape ambiguity (the line 713 failure).**
+   `let l = [["a", 1]]; print(str(l[0]))` at stage two fails with
+   `Error: line 713: map keys must be strings, got 0`. Root cause:
+   `bruh0` maps are tagged at parse time (`["map", pairs]`,
+   `bruh0.bru` line 489), but `is_map_shape` (line 519) checks shape
+   structurally instead of checking the tag. A genuine list whose
+   elements are all `[string, value]` pairs is indistinguishable from
+   a map by shape, so numeric indexing of a plain list enters the map
+   branch and errors. On the host, the same program prints `[a, 1]`
+   correctly. The empty-list vs empty-map ambiguity is already
+   documented at `bruh0.bru` lines 511-518; the pair-list case is the
+   same disease in a worse form.
+2. **Failure-status swallowing.** `bru_run` prints `Error: ...` and
+   returns `"error"` in its fallback (lines 954-956), but callers that
+   discard the status see a successful run - the outer interpreter
+   reports `done` while the inner program failed. A second indexing
+   failure was reported behind the map issue, consistent with errors
+   being absorbed at multiple levels.
+3. **String-render divergence.** `str({"a": 1})` prints `{a: 1}` on
+   the host but `[[a, 1]]` in bruh0 - the pair representation leaks
+   through the string boundary, so even successful stage-two programs
+   would diverge from the oracle on map rendering.
+
+### What the failure tells the native design
+
+The root cause is untyped structural dispatch: values carry no type
+tag the runtime can trust, so behavior is guessed from shape. The
+native value representation must tag every value (or use a discriminated
+enum in the core), and map identity must survive serialization and the
+string boundary. This is a language-level decision, not a bruh0 patch:
+bruh0 keeps working as the reference-stage artifact while the native
+core gets it right from the start.
+
+## 4. Native runtime and compiler approaches
+
+Evaluated, not yet chosen; the specification in queue 15 decides.
+
+| Approach | Pros | Cons | Fit |
+| --- | --- | --- | --- |
+| Small Rust core + growing bruh tiers | Memory safety in the trusted core; direct control of budgets, capabilities, scheduling; strong FFI for the eventual bruh-written toolchain; single static binary | Rust toolchain cost; team ramp-up | Recommended starting point |
+| C core | Smallest binaries; maximally portable | Manual memory management inside exactly the component that must be trustworthy | Not preferred for the trusted core |
+| Zig / Go core | Simpler toolchains | Zig pre-1.0 churn; Go's runtime fights "lightweight embedding" and static-only ambitions | Rejected for now |
+| Transpile bruh to C | Reuses a mature backend | Couples language evolution to a foreign idiom; debugging and audit evidence get harder | Deferred |
+| Interpret-in-bruh only (no native core) | Zero new languages | The Python dependency never dies; the stage-two failure shows the subset is not self-sufficient | Fails the objective |
+
+Execution model: start with a bytecode VM (simplest path to enforced
+budgets, snapshots, and replay), keep an AST-walk mode for debugging
+parity with the Python reference, and treat AOT compilation to
+machine code (queue 21) as a later backend over the same IR. The
+checkpoint/replay work already in the Python implementation
+(schema 1/2, `compare_attempts`, audit log) is the specification the
+native execution snapshots must match in spirit.
+
+## 5. Trusted execution boundary
+
+One boundary, enforced in the native core, mirroring the reference
+monitor principle:
+
+```
+BRUH APPLICATIONS      agents, services, CLI, GUI      (untrusted)
+BRUH STANDARD LIBRARY collections, json, io, async     (capability-scoped)
+BRUH TOOLCHAIN         compiler, repl, inspector       (bruh, later self-hosted)
+BRUH BYTECODE / IR     stable, versioned
+NATIVE EXECUTION ENGINE vm, memory, scheduling, budgets
+TRUSTED NATIVE CORE    capabilities, audit, isolation  (the only TCB)
+OPERATING SYSTEM
+```
+
+Rules:
+
+1. Only the trusted core grants capabilities. A bruh program cannot
+   grant itself memory, files, or network - the same two-sided gate
+   `apps/calc.bru` and `apps/thick_client.py` already enforce in the
+   Python host, made structural.
+2. Every external effect passes the core: audit-logged, budget-checked,
+   capability-gated. The Python `auditlog` and `capabilities` modules
+   are the behavioral spec.
+3. The core is small enough to audit. Everything above it - including
+   the standard library, toolchain, and eventually the compiler - can
+   be bruh, because it sits behind an enforced boundary, not inside it.
+4. Language design does not get constrained by the current Python
+   implementation's limitations. Where bruh0 and the host diverge
+   (section 3), the native design follows the intended semantics, and
+   the divergence is recorded.
+
+## 6. Migration strategy
+
+Incremental, oracle-driven, no big-bang rewrite:
+
+1. **Specify (queue 14, this document's successor).** Value
+   representation, execution semantics, bytecode/IR, authority
+   boundaries. The stage-two findings in section 3 are inputs.
+2. **Build the core (queue 15).** A minimal `bruh.exe` executes basic
+   `.bru` programs with no Python. Tagged values from day one; maps
+   are maps; empty list is never a map.
+3. **Parity by conformance (queue 16).** The existing 24-fixture
+   conformance suite plus the 330-test Python suite define correct
+   behavior. Every native language decision is a differential test
+   against the Python oracle. Divergences are recorded, never hidden -
+   the `same`/`divergent` discipline the conformance runner already
+   uses.
+4. **Move up the stack (queues 17-20).** Agent runtime, then the
+   self-hosted compiler, then the native standard library, then real
+   applications - each tier in bruh as soon as the tier below passes
+   its conformance gate.
+5. **Compile (queue 21) and retire Python (queue 22).** Production
+   install, execution, and development require no Python. The Python
+   implementation remains in-repo as the permanent test oracle; it
+   retires from the production dependency chain, not from the
+   repository.
+
+Throughout: the working Python implementation keeps passing its
+suites. Nothing in the migration may regress it, and
+`examples/reconcile` artifacts stay untouched by definition.
+
+## 7. Measurable conformance requirements
+
+Queue 15 exits only when all of these hold:
+
+- [ ] `bruh.exe program.bru` runs without Python installed (verified
+      in a clean environment), on the lexer/parser/semantics fixture
+      subset specified in queue 14's spec.
+- [ ] Differential conformance: every fixture in
+      `tests/conformance/` produces the same classified result
+      (`same`/`divergent`, same taxonomy) under the native runtime as
+      under the Python reference.
+- [ ] Stage-two bootstrap: native runtime interprets a bruh-written
+      interpreter of itself for the reference program set, with
+      `print(6 * 7)` and the section-3 failure cases
+      (`[["a", 1]]` indexing, map `str()`, failure status propagation)
+      all matching the oracle.
+- [ ] Failure status is never swallowed: a failed inner program
+      returns non-`done` to its caller at every nesting level.
+- [ ] Budgets are VM-enforced: a runaway loop or deep recursion hits
+      the documented limit and produces a machine-readable failure
+      record, not a host-stack crash.
+- [ ] The Python suite (currently 330 tests) passes unchanged at every
+      migration checkpoint - the oracle never moves to match the
+      implementation.
+
+## 8. Queue table (14-22)
+
+| Queue | Objective | Definition of success |
+| --- | --- | --- |
+| 14 | Native architecture specification | Value representation, execution semantics, bytecode/IR, and authority boundaries specified; section-3 failures assigned to spec clauses |
+| 15 | Native bootstrap runtime | `bruh.exe` executes basic `.bru` programs without Python |
+| 16 | Language parity | Native runtime passes the conformance suite against the Python reference |
+| 17 | Native agent runtime | Capabilities, goals, verification, audit, budgets, JSON protocol work independently |
+| 18 | Self-hosted compiler | A compiler written in bruh compiles itself |
+| 19 | Native standard library | Files, networking, serialization, processes, concurrency via controlled capabilities |
+| 20 | Native application development | Calculator, CLI, and agent applications run without Python |
+| 21 | Native executable generation | `bruh compile app.bru --target <triple>` produces a standalone executable |
+| 22 | Python retirement | Production install, execution, and development require no Python; the reference suite remains as the oracle |

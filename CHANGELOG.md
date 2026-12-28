@@ -28,6 +28,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Queue 14 opened: native architecture proposal
+  (`docs/native-architecture.md`). Complete independence from
+  Python is now an explicit objective: a measured inventory of
+  every Python dependency (4,018 engine lines, stdlib only, no
+  third-party locks), native runtime/compiler options, a
+  trusted-core boundary spec, a queues-14-to-22 migration plan,
+  and measurable conformance gates. Includes the second-stage
+  bootstrap investigation: `print(6 * 7)` survives one
+  interpreter hop, but list/map shape ambiguity in `bruh0.bru`
+  (`is_map_shape` checks shape, not the parse tag) breaks
+  numeric indexing of pair-shaped lists, and `bru_run` can
+  swallow inner failure status. README self-hosting claims
+  corrected: Python is the execution engine underneath bruh0,
+  not only a bootstrap loader (2,464 measured calls for one
+  print).
 - Optional `evaluate_all` and `best_verified` modes for host experiments,
   with per-trial evidence, host scoring and schema 2 comparison checkpoints.
   The default still stops at the first verified answer and uses schema 1.

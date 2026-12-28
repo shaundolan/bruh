@@ -298,6 +298,33 @@ not a passing demo.
 **Exit**: a future change to the attempt-record schema or the driver
 fails the test suite, not just the demo.
 
+### 14 • Native architecture: independence from Python | platform
+
+Complete independence from Python is an explicit architectural
+objective. Python is the reference implementation and bootstrap
+dependency during migration, not a permanent requirement. The full
+proposal lives in `docs/native-architecture.md`: measured Python
+dependency inventory, native runtime/compiler evaluation, trusted
+core boundary, migration strategy (queues 14-22), and measurable
+conformance requirements.
+
+- [ ] Specify value representation, execution semantics,
+  bytecode/IR, and authority boundaries. Inputs include the
+  measured second-stage bootstrap failure: at stage two,
+  `print(6 * 7)` works, but `is_map_shape` in `bruh0.bru` checks
+  structure instead of the parse-time tag, so a plain list of
+  `[string, value]` pairs is misread as a map (numeric indexing
+  errors), `str()` of a map leaks the pair representation, and
+  `bru_run` can report success while the inner program failed.
+- [ ] Keep the Python implementation as the oracle: its suites must
+  keep passing unchanged at every migration checkpoint, and the
+  language is not restricted by the current implementation's
+  limitations — divergences are recorded, not inherited.
+
+**Exit**: a specification against which queue 15 (`bruh.exe`
+executes basic `.bru` programs without Python) can be built and
+differentially tested.
+
 ## How to decide whether bruh is earning its place
 
 Run the same invoice and calculator tasks with three approaches. Use a small standard-library Python implementation, v0.3 with an external coordinator, and the experimental bruh runner. Hold the model, task prompt, input fixtures, checker, permissions, budget and interruption point constant. Give each agent only the artifacts produced by its approach. Count the coordinator and manifest as part of the implementation.

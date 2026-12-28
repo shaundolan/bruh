@@ -3126,6 +3126,38 @@ fn spiral(n) {
         rec = report["attempts"][0]
         self.assertEqual(compare_attempts(rec, dict(rec)), [])
 
+    def test_legacy_record_missing_additive_fields_is_tolerated_explicitly(
+            self):
+        from bruh.checkpoints import (compare_attempts,
+                                      legacy_tolerated_fields)
+        legacy = {"candidate": "double", "status": "rejected", "value": 3200}
+        fresh = dict(legacy, belief={"status": "observed"},
+                     assumption_belief={"status": "told"})
+        # The strict default still reports the additive fields...
+        self.assertEqual(compare_attempts(legacy, fresh),
+                         ["assumption_belief", "belief"])
+        # ...and the opt-in names them as tolerated absences, not drift.
+        self.assertEqual(
+            compare_attempts(legacy, fresh, tolerate_legacy_additive=True),
+            [])
+        self.assertEqual(legacy_tolerated_fields(legacy, fresh),
+                         ["assumption_belief", "belief"])
+
+    def test_tolerating_legacy_fields_never_hides_value_drift(self):
+        from bruh.checkpoints import compare_attempts
+        rec = {"candidate": "double", "status": "rejected", "value": 3200,
+               "belief": {"status": "observed"}}
+        drifted = dict(rec, value=9999)
+        self.assertEqual(
+            compare_attempts(rec, drifted, tolerate_legacy_additive=True),
+            ["value"])
+        # A record that carries the field but disagrees on its value is
+        # drift, not an absence: tolerance never applies to it.
+        other_belief = dict(rec, belief={"status": "established"})
+        self.assertEqual(
+            compare_attempts(rec, other_belief, tolerate_legacy_additive=True),
+            ["belief"])
+
 
 class TestCheckpoints(unittest.TestCase):
     """Versioned JSON checkpoints: content-addressed claims (queue item 06)."""

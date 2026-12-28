@@ -86,20 +86,46 @@ def normalize_attempt(rec):
     return copy
 
 
-def compare_attempts(recorded, replayed):
+ATTEMPT_FIELDS_ADDED_LATER = ("assumption_belief", "belief")
+
+
+def legacy_tolerated_fields(recorded, replayed):
+    """Additive fields the recorded side predates and the replay side carries.
+
+    A checkpoint written before a field existed honestly lacks it; that
+    absence is not drift. These are the only absences
+    ``compare_attempts`` may ignore under ``tolerate_legacy_additive``,
+    and callers should report them explicitly rather than treating the
+    comparison as silent agreement.
+    """
+    a = normalize_attempt(recorded)
+    b = normalize_attempt(replayed)
+    return sorted(key for key in ATTEMPT_FIELDS_ADDED_LATER
+                  if key not in a and key in b)
+
+
+def compare_attempts(recorded, replayed, tolerate_legacy_additive=False):
     """Field names on which two attempt records differ after normalization.
 
     Returns an empty list when the two records are the same observation
     (order, verdict and value included). Volatile fields are ignored.
+    When ``tolerate_legacy_additive`` is true, additive fields the
+    recorded side predates (see ``legacy_tolerated_fields``) are not
+    reported - but value drift on any field the recorded side does
+    carry is still reported, so tolerance can never hide a real
+    disagreement.
     """
     a = normalize_attempt(recorded)
     b = normalize_attempt(replayed)
+    tolerated = (set(legacy_tolerated_fields(recorded, replayed))
+                 if tolerate_legacy_additive else set())
 
     def canon(value):
         return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
     return sorted(key for key in set(a) | set(b)
-                  if canon(a.get(key)) != canon(b.get(key)))
+                  if key not in tolerated
+                  and canon(a.get(key)) != canon(b.get(key)))
 
 
 def make_checkpoint(run_id, source, fixture, manifest, report,

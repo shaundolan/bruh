@@ -56,8 +56,9 @@ if REPO not in sys.path:
     sys.path.insert(0, REPO)
 
 from bruh.analysis import inspect_source
-from bruh.checkpoints import (compare_attempts, make_checkpoint,
-                              resume_experiment, validate_checkpoint)
+from bruh.checkpoints import (compare_attempts, legacy_tolerated_fields,
+                              make_checkpoint, resume_experiment,
+                              validate_checkpoint)
 from bruh.experiments import run_experiment
 from bruh.store import ReceiptStore
 
@@ -291,6 +292,7 @@ def command_replay():
     after = store_fingerprint()
     print("replay: re-ran the recorded stage A attempt in a fresh process")
     print_attempts(report)
+    tolerated = set()
     if len(recorded) != len(replayed):
         print("  attempt count differs: checkpoint has %d, replay has %d"
               % (len(recorded), len(replayed)))
@@ -298,10 +300,16 @@ def command_replay():
     else:
         differences = []
         for index, (old, new) in enumerate(zip(recorded, replayed)):
-            for field in compare_attempts(old, new):
+            for field in compare_attempts(old, new,
+                                          tolerate_legacy_additive=True):
                 differences.append("attempt %d: %s" % (index, field))
+            tolerated.update(legacy_tolerated_fields(old, new))
     print("  normalized attempt differences vs checkpoint: %s" %
           (differences if differences else "none"))
+    if tolerated:
+        print("  note: checkpoint predates additive attempt fields (%s); "
+              "their absence was tolerated, not hidden"
+              % ", ".join(sorted(tolerated)))
     print("  receipt store touched: %s" % (before != after))
     print("  replay invoked no live capabilities and performed no writes")
     return 0 if not differences and before == after else 1

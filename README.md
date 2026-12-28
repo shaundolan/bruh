@@ -1,5 +1,7 @@
 # bruh
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 **bruh** is a small, real, working programming language designed for the agentic era.
 It is not a Java/Python/Rust replacement for systems work — it is a language whose
 *core syntax* is built around what AI agents need: declared intent, gated
@@ -7,8 +9,8 @@ capabilities, auditable goals, graceful fallback, an append-only audit trail,
 and a JSON protocol for machine orchestration.
 
 Everything here actually runs: lexer, recursive-descent parser, tree-walking
-interpreter, capability registry, REPL, agent protocol server, and a 92-test
-suite. No placeholders.
+interpreter, capability registry, REPL, agent protocol server, a self-hosted
+interpreter written in bruh, and a 92-test suite. No placeholders.
 
 ```
 bruh> let x = 6
@@ -16,6 +18,22 @@ bruh> fn greet(name) { return "hi, " + name }
 bruh> greet("agent")
 hi, agent
 ```
+
+## Contents
+
+- [Why it exists](#why-it-exists)
+- [Quick start](#quick-start)
+- [Language tour](#language-tour)
+- [The agentic layer](#the-agentic-layer)
+- [Error handling](#error-handling)
+- [Agent protocol](#agent-protocol)
+- [Two calculators, one engine (templates)](#two-calculators-one-engine-templates)
+- [Self-hosting: a bruh interpreter written in bruh](#self-hosting-a-bruh-interpreter-written-in-bruh)
+- [Running it](#running-it)
+- [Project layout](#project-layout)
+- [Development](#development)
+- [Honest scope](#honest-scope)
+- [License](#license)
 
 ## Why it exists
 
@@ -32,6 +50,31 @@ bruh answers that in the language itself:
 | `describe()` | Built-in returning a JSON self-description (agents, intents, goals, capabilities, functions) | An orchestrating LLM can inventory any bruh program without executing its logic |
 | `audit()` | Append-only trail of every denial, grant, capability call, and goal run — including *failed* attempts to escalate | No ecosystem gives you this for free; in bruh it's a built-in and the interpreter can't turn it off |
 | `python -m bruh.repl agent` | JSON-lines protocol: an LLM sends commands, bruh answers in pure JSON, with program output captured (never leaked to the wire) | The language ships its own orchestration API — no HTTP framework required |
+
+## Quick start
+
+Requires **Python 3.8+**. Zero dependencies — no `pip install`, nothing.
+
+```bat
+git clone https://github.com/shaundolan/bruh.git
+cd bruh
+set PYTHONPATH=%CD%
+
+REM run the example agent program
+python -m bruh.repl run examples\assistant.bru
+
+REM or just talk to it
+python -m bruh.repl
+```
+
+```
+bruh> intent "chat about numbers"
+bruh> capability sum
+bruh> print(sum([1, 2, 3]))
+6
+bruh> describe()
+{"agent": "anonymous", "intents": [...], "goals": [], ...}
+```
 
 ## Language tour
 
@@ -76,11 +119,12 @@ it tells you to use `str()`. `"a" + "b"` concatenates; `[1] + [2]` appends.
 
 ### Builtins
 
-`print(v)` · `len(v)` · `str(v)` · `num(v)` · `describe()` · `keys(map)` · `audit()` ·
+`print(v)` · `len(v)` · `str(v)` · `num(v)` · `error(msg)` · `describe()` · `keys(map)` · `audit()` ·
 `sort(list)` · `range(stop)` / `range(start, stop)` / `range(start, stop, step)`
 
 Higher-order functions: `map(fn, list)`, `filter(fn, list)`, `reduce(fn, list)`
 and `reduce(fn, list, initial)`. Functions are first-class values.
+`and` / `or` short-circuit.
 
 ### Modules
 
@@ -120,6 +164,19 @@ The gate is two-sided: `capability remember` fails at runtime unless `remember`
 exists in the registry passed to the interpreter (`bruh.capabilities.default_registry()`,
 which ships offline-safe `remember`, `recall`, `now`, `today`, `reverse`, `sum`).
 A program can only *request* capabilities it has been given.
+
+## Error handling
+
+Three levels, from loudest to softest:
+
+1. **Hard errors** (`BruhError` / `ParseError`) carry a line number and stop
+   execution: `undefined variable: nope`, `line 3: division by zero`.
+2. **`error("message")`** raises a clean error from your own code — the
+   message is stringified, so it works with any value.
+3. **`try { ... } fallback { ... }`** catches any error; the message is bound
+   to `err` and execution continues. This is the agent-facing pattern: a
+   program that degrades gracefully is more useful to an orchestrator than one
+   that crashes.
 
 ## Agent protocol
 
@@ -165,44 +222,12 @@ Run them:
 
 ```bat
 python apps\thick_client.py
-python apps\web\server.py    REM then open http://127.0.0.1:8777
+python apps\web\server.py
 ```
 
-## Running it
-
-Requires Python 3.8+, zero dependencies. From the repo root:
-
-```bat
-set PYTHONPATH=C:\Workspace\bruh
-
-REM run a file (top-level statements, then a goal if asked)
-python -m bruh.repl run examples\assistant.bru --goal compute
-
-REM interactive REPL (multi-line input; .help .goals .quit)
-python -m bruh.repl
-
-REM the agent protocol (JSON in, JSON out; one command per line)
-python -m bruh.repl agent
-
-REM the test suite (92 tests)
-python tests\test_bruh.py
-
-REM run a program with the SELF-HOSTED interpreter (bruh runs bruh!)
-python selfhost\run.py selfhost\demo.bru
-```
-python tests\test_bruh.py
-```
-
-As a library:
-
-```python
-from bruh import Interpreter, ParseError, BruhError, default_registry
-
-interp = Interpreter(default_registry())
-interp.run_source(open("examples/assistant.bru").read())
-print(interp.describe())            # JSON-ready dict
-interp.run_goal("compute")
-```
+Then open http://127.0.0.1:8777 in a browser. (PowerShell comments use `#`,
+not `REM` — pasting a `REM` into the command line will be passed to the
+script as an argument.)
 
 ## Self-hosting: a bruh interpreter written in bruh
 
@@ -234,6 +259,35 @@ The path forward is incremental: extend bruh0's subset, then migrate the
 agent layer in — the interpreter never needs to run under anything but
 itself once the subset covers the language.
 
+## Running it
+
+From the repo root (any shell; `set PYTHONPATH=...` in cmd, `$env:PYTHONPATH=...` in PowerShell):
+
+```bat
+REM run a file (top-level statements, then a goal if asked)
+python -m bruh.repl run examples\assistant.bru --goal compute
+
+REM interactive REPL (multi-line input; .help .goals .quit)
+python -m bruh.repl
+
+REM the agent protocol (JSON in, JSON out; one command per line)
+python -m bruh.repl agent
+
+REM run a program with the SELF-HOSTED interpreter (bruh runs bruh!)
+python selfhost\run.py selfhost\demo.bru
+```
+
+As a library:
+
+```python
+from bruh import Interpreter, ParseError, BruhError, default_registry
+
+interp = Interpreter(default_registry())
+interp.run_source(open("examples/assistant.bru").read())
+print(interp.describe())            # JSON-ready dict
+interp.run_goal("compute")
+```
+
 ## Project layout
 
 ```
@@ -261,16 +315,45 @@ selfhost/
 bruh_agent_language_proposal.md   historical design doc (superseded by this code)
 ```
 
+## Development
+
+```bat
+set PYTHONPATH=%CD%
+
+REM full test suite (must be 92 passing, zero failures)
+python tests\test_bruh.py
+
+REM a single test class
+python -m unittest tests.test_bruh.TestSelfHosted -v
+
+REM the self-hosted interpreter still runs its demo
+python selfhost\run.py selfhost\demo.bru
+```
+
+Ground rules that keep bruh honest:
+
+- **Zero dependencies.** The language, its tools, and all demos must run on a
+  stock Python 3.8+ install.
+- **Every feature gets tests.** If it isn't covered by `tests/test_bruh.py`,
+  it doesn't exist.
+- **The audit trail is not optional.** Capability denials and grants are
+  recorded by the interpreter itself; no code path may disable it.
+- **Self-hosting is the direction of travel.** New language features should
+  eventually land in `selfhost/bruh0.bru` too, even if bruh0's subset lags.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the details and
+[CHANGELOG.md](CHANGELOG.md) for version history.
+
 ## Honest scope
 
 bruh v0.3 is a working language with a tiny ecosystem — a tree-walking
-interpreter — partially self-hosted: selfhost/bruh0.bru runs a subset of bruh
-in bruh, with Python only as the bootstrap loader — no compiler, no stdlib
-beyond the capability registry. What it *is*: a complete, tested implementation of a language whose
-safety model and introspection are native, so an AI agent can load, inspect,
-restrict, and verify programs in a way Python and Java can only approximate
-with external tooling.
+interpreter, partially self-hosted (`selfhost/bruh0.bru` runs a subset of bruh
+in bruh, with Python only as the bootstrap loader) — no compiler, no stdlib
+beyond the capability registry. What it *is*: a complete, tested implementation
+of a language whose safety model and introspection are native, so an AI agent
+can load, inspect, restrict, and verify programs in a way Python and Java can
+only approximate with external tooling.
 
 ## License
 
-MIT.
+MIT — see [LICENSE](LICENSE).

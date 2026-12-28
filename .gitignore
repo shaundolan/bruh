@@ -1,10 +1,88 @@
-# Python
-__pycache__/
-*.pyc
-*.pyo
+# ---------------------------------------------------------------------------
+# .gitignore for bruh — an agentic programming language
+#
+# Philosophy: bruh source (.bru files) and the Python implementation are
+# ALWAYS tracked. bruh has no build step and no compiled artifacts today,
+# but the patterns below are kept in case the self-hosted interpreter or
+# packaging ever produce outputs.
+# ---------------------------------------------------------------------------
 
-# tooling / scratch
-.goose/
+# --- Python ---------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Packaging / build artifacts (if ever added)
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+
+# Test / coverage tooling
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# Virtual environments (bruh needs none, but just in case)
+.venv/
+venv/
+env/
+ENV/
+
+# --- bruh project: scratch, temp, and local runs --------------------------
+# Scratch/draft scripts kept out of the repo
+_*.py
+_*.bru
+scratch/
 *.tmp
+*.bak
+*.swp
+*.swo
+
+# Local test/run output
 testout.txt
 t.txt
+*.log
+run_output.txt
+
+# Local bruh session/state (REPL history, saved state, etc.)
+*.bru.history
+*.bru.state
+.goose/
+
+# NOTE: .bru source files are the language itself and must NEVER be ignored.
+# If you are tempted to ignore a .bru file, it probably belongs in scratch/.
+
+# --- Editor / IDE ----------------------------------------------------------
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+*.iml
+
+# --- OS junk ---------------------------------------------------------------
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Linux
+.directory
+*~
+
+# ---------------------------------------------------------------------------
+# If these rules ever conflict with reality, fix the rule — do not force-add
+# generated files. bruh's contract: clone it, set PYTHONPATH, run it.
+# ---------------------------------------------------------------------------

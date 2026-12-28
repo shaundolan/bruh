@@ -20,6 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Epistemic status on experiment attempts (queue 11) — every attempt
+  record now carries a tagged belief: the candidate's assumption stays
+  `told`, blocked attempts are `cannot-know`, rejected attempts are
+  `observed`, and verified attempts are promoted only through
+  `beliefs.establish()` with the checker verdict on the original input
+  as host evidence, so their source starts `host-verified:`. Checkpoint
+  export, validation and attempt comparison still round-trip.
 - Epistemic status tagging (queue 10): `bruh/beliefs.py` names the
   five statuses from the trust model - told, observed, established,
   authorized, cannot-know - and `FACT_STATUS_MAP` maps each shipped

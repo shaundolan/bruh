@@ -399,7 +399,8 @@ bruh/
   capabilities.py   default offline-safe capability registry
   analysis.py       source-only inspection before anything runs (queue item 03)
   runner.py         structured goal runner with budget and events (queue item 04)
-  experiments.py    manifest-driven candidate experiments (queue item 05)
+  experiments.py    manifest-driven candidate experiments, epistemic
+                    status on attempts (queue items 05, 11)
   checkpoints.py    versioned JSON checkpoints, validation, resume (queue item 06)
   store.py          host-owned SQLite receipt store, one write = one receipt (06)
   auditlog.py       hash-chained audit trail, tamper-evident (queue item 09)
@@ -412,9 +413,9 @@ bruh/
 tests/
   golden/
     protocol_pairs.json  golden request/response pairs for the agent protocol
-  test_bruh.py      284 tests: lexer, parser, semantics, agentic features, protocol,
+  test_bruh.py      289 tests: lexer, parser, semantics, agentic features, protocol,
                     checkpoints, receipt store, calculator apps, repair driver,
-                    thick client, web bridge, self-hosting, beliefs
+                    thick client, web bridge, self-host, beliefsing, beliefs
   test_web.py       21 tests: web session manager, HTTP bridge, steering worker
                     (concurrency, reset, dead child, idle eviction, fast input)
   conformance/

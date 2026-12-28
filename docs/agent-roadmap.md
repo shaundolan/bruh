@@ -215,18 +215,26 @@ shipped host path where evidence is genuinely host-measured - the
 checker sees the original input - so it deserves the real promotion
 instead of a dead import.
 
-- [ ] Wire `bruh/beliefs.py` into the attempt records of
+- [x] Wire `bruh/beliefs.py` into the attempt records of
   `bruh/experiments.py`: the candidate's assumption stays `told`
   (predicted, never promoted), a blocked candidate records an honest
   `cannot-know` fact, a rejected candidate is `observed` (the checker
   measured it and said no), and a verified candidate is promoted only
   through `establish()`, with the checker verdict on the original
-  input as the host evidence.
-- [ ] Regressions pin the separation on the live path: a verified
+  input as the host evidence. Evidence: every attempt record now
+  carries `belief` and `assumption_belief`; verified records go
+  through `establish()` with `{"checker": "host verdict on original
+  input"}` as evidence, so their source starts `host-verified:`
+  (commit 87b89b1).
+- [x] Regressions pin the separation on the live path: a verified
   record carries status `established` with a `host-verified:` source,
   rejected and blocked records never become `established`, the
   assumption never becomes `established`, and the new fields keep
   checkpoint export, comparison and validation round-tripping.
+  Evidence: 5 `TestExperimentBeliefs` regressions including a
+  checkpoint round-trip (`validate_checkpoint` returns no reasons,
+  `compare_attempts` finds no differences); suites green at 289 /
+  21 / 24-24 (commit 87b89b1).
 
 **Exit**: `establish()` is called by shipped host code with real
 measured evidence, no experiment result path can label a program

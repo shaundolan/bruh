@@ -4,6 +4,29 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## Queue 11: beliefs get a live path in the runner (2026-12-28)
+
+- **Completed (queue 11, items 1-2):** wired `bruh/beliefs.py` into
+  the experiment runner. Every attempt record now carries `belief` and
+  `assumption_belief`: the assumption is tagged `told` (predicted,
+  never promoted), blocked attempts record an honest `cannot-know`,
+  rejected attempts are `observed` (the checker measured and said no),
+  and verified attempts are promoted only through `establish()` with
+  `{"checker": "host verdict on original input"}` as host evidence, so
+  their source starts `host-verified:` (commit 87b89b1, code+tests).
+  Regressions: 5 `TestExperimentBeliefs` tests, including a checkpoint
+  round-trip (`validate_checkpoint` clean, `compare_attempts` empty -
+  checked first: attempt comparison diffs the key union after stripping
+  volatile fields, so deterministic new keys are safe). Checks:
+  test_bruh 289 OK, test_web 21 OK, conformance 24/24.
+- **Assumption challenged:** whether adding fields to attempt records
+  would break checkpoint replay - it does not, because comparison
+  normalizes and diffs observed keys on both sides.
+- **Next:** all roadmap queues closed; remaining honest rows in
+  trust-model §5 are OS-level isolation, language-level taint tracking,
+  a statement-count budget that interrupts blocking callbacks, and an
+  automatic intent matcher.
+
 ## Queue 10: epistemic status at runtime (2026-12-28)
 
 - **Completed (queue 10, items 1-3):** epistemic status tagging.

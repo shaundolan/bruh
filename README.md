@@ -10,7 +10,7 @@ and a JSON protocol for machine orchestration.
 
 Everything here actually runs: lexer, recursive-descent parser, tree-walking
 interpreter, capability registry, REPL, agent protocol server, a self-hosted
-interpreter written in bruh, and a 92-test suite. No placeholders.
+interpreter written in bruh, and a 101-test suite. No placeholders.
 
 ```
 bruh> let x = 6
@@ -61,7 +61,7 @@ cd bruh
 set PYTHONPATH=%CD%
 
 REM run the example agent program
-python -m bruh.repl run examples\assistant.bru
+python -m bruh.repl run examples\assistant.bru --goal compute
 
 REM or just talk to it
 python -m bruh.repl
@@ -185,15 +185,19 @@ request per input line, one JSON response per output line. Program `print` outpu
 is captured and returned in the response — it never pollutes the wire.
 
 ```json
-{"cmd": "eval", "source": "let x = 6"}                   -> {"ok": true, "result": "6", "output": []}
+{"cmd": "eval", "source": "let x = 6"}                   -> {"ok": true, "result": "null", "output": []}
 {"cmd": "eval", "source": "x * 7"}                        -> {"ok": true, "result": "42", ...}
 {"cmd": "run", "source": "fn shout(s){return s+\"!\"} print(shout(\"hi\"))"}
-                                                          -> {"ok": true, "result": "...", "output": ["hi!"]}
+                                                          -> {"ok": true, "output": ["hi!"]}
 {"cmd": "goal", "name": "compute_2_plus_2"}               -> {"ok": true, "result": "...", "output": ["2 + 2 = 4"]}
 {"cmd": "audit"}                                          -> {"ok": true, "result": [ ...audit events... ]}
 {"cmd": "describe"}                                       -> {"ok": true, "result": { ...self-description... }}
 {"cmd": "new"}                                            -> {"ok": true, "result": "fresh interpreter"}
 ```
+
+`eval` and `run` require a string `source` field; `goal` requires a string
+`name` field. A request missing these gets an error reply and executes
+nothing - the agent never has to guess whether partial input ran.
 
 Errors come back as `{"ok": false, "error": "..."}`. Every capability grant,
 call, denial, and goal run appends to the audit trail, so an orchestrating
@@ -298,7 +302,7 @@ bruh/
   capabilities.py   default offline-safe capability registry
   repl.py           CLI: run files / goals, interactive REPL, agent protocol
 tests/
-  test_bruh.py      92 tests: lexer, parser, semantics, agentic features, protocol,
+  test_bruh.py      101 tests: lexer, parser, semantics, agentic features, protocol,
                     calculator apps, thick client, web bridge, self-hosting
 examples/
   assistant.bru     agent + intents + capabilities + goals + maps + audit

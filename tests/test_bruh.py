@@ -310,6 +310,79 @@ class TestEdgeCases(unittest.TestCase):
             interp.run_source('print(1 < "hello")')
 
 
+class TestControlFlowBoundaries(unittest.TestCase):
+    """Invalid control transfers get source-located errors at the right boundary."""
+
+    def _run(self, source):
+        interp = Interpreter()
+        interp.run_source(source)
+        return interp
+
+    def test_top_level_return_is_language_error(self):
+        with self.assertRaises(BruhError) as cm:
+            self._run("return 1")
+        self.assertIn("'return' outside of a function", str(cm.exception))
+        self.assertIn("line 1", str(cm.exception))
+
+    def test_top_level_break_and_continue_are_language_errors(self):
+        with self.assertRaises(BruhError) as cm:
+            self._run("print(1)\nbreak")
+        self.assertIn("'break' outside of a loop", str(cm.exception))
+        self.assertIn("line 2", str(cm.exception))
+        with self.assertRaises(BruhError) as cm:
+            self._run("continue")
+        self.assertIn("'continue' outside of a loop", str(cm.exception))
+
+    def test_break_inside_function_called_from_loop(self):
+        # The function boundary must convert the jump into a language error,
+        # not let it escape into the caller's loop or out of run().
+        with self.assertRaises(BruhError) as cm:
+            self._run('fn stop() { break }\nwhile true { stop() }')
+        self.assertIn("cannot escape function 'stop'", str(cm.exception))
+        self.assertIn("line 1", str(cm.exception))
+        with self.assertRaises(BruhError) as cm:
+            self._run('fn skip() { continue }\nfor x in [1, 2] { skip() }')
+        self.assertIn("cannot escape function 'skip'", str(cm.exception))
+
+    def test_valid_nested_loops_and_returns_still_work(self):
+        interp = self._run("""
+            fn find_big(xs) {
+                for x in xs {
+                    if x > 2 { return x }
+                }
+                return 0
+            }
+            let out = 0
+            for i in range(3) {
+                while true { break }
+                out = find_big([1, 3, 9])
+            }
+            print(out)
+            let n = 0
+            let seen = 0
+            while n < 5 {
+                n = n + 1
+                if n == 2 { continue }
+                seen = seen + 1
+            }
+            print(seen)
+        """)
+        self.assertEqual(interp.output[-2], "3")
+        self.assertEqual(interp.output[-1], "4")
+
+    def test_break_inside_try_in_loop_still_breaks(self):
+        # try/fallback must not swallow the jump, and must not trigger it.
+        interp = self._run("""
+            let n = 0
+            while n < 5 {
+                try { break } fallback { print("fell back") }
+                n = n + 1
+            }
+            print(n)
+        """)
+        self.assertEqual(interp.output, ["0"])
+
+
 class TestSortRange(unittest.TestCase):
     def test_sort_numbers(self):
         interp = Interpreter()
@@ -473,7 +546,8 @@ class TestModules(unittest.TestCase):
                 f.write('use "lib.bru"\nprint(str(triple(5)) + " from " + LIB)\n')
             interp = Interpreter()
             interp.base_dir = tmp
-            interp.run_source(open(main_path).read())
+            with open(main_path, encoding="utf-8") as f:
+                interp.run_source(f.read())
             self.assertEqual(interp.output[-1], "15 from lib")
 
     def test_use_missing_file(self):
@@ -502,16 +576,40 @@ class TestAgentProtocol(unittest.TestCase):
     """Drive `python -m bruh.repl agent` as a real subprocess over JSON lines."""
 
     @staticmethod
-    def _drive(requests):
+    def _agent_env():
         import os
-        import subprocess
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        env = dict(os.environ, PYTHONPATH=root)
-        stdin = "\n".join(json.dumps(r) for r in requests) + "\n"
+        return root, dict(os.environ, PYTHONPATH=root)
+
+    @classmethod
+    def _drive(cls, requests=None, raw_lines=None):
+        """Run one agent subprocess; assert exit code, stderr and reply count.
+
+        `requests` are dicts (JSON-encoded); `raw_lines` are pre-encoded
+        strings so malformed JSON can be exercised. Every nonblank input line
+        must produce exactly one reply line.
+        """
+        import subprocess
+        import sys
+        root, env = cls._agent_env()
+        lines = [json.dumps(r) if not isinstance(r, str) else r
+                 for r in (requests or [])]
+        lines += list(raw_lines or [])
+        stdin = "\n".join(lines) + "\n"
         proc = subprocess.run(
-            ["python", "-m", "bruh.repl", "agent"],
-            input=stdin, capture_output=True, text=True, env=env, cwd=root, timeout=30)
-        return [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+            [sys.executable, "-m", "bruh.repl", "agent"],
+            input=stdin, capture_output=True, text=True, env=env, cwd=root,
+            timeout=30)
+        assert proc.returncode == 0, (
+            f"agent exited with {proc.returncode}\nstderr: {proc.stderr}")
+        assert not proc.stderr.strip(), f"unexpected stderr: {proc.stderr}"
+        replies = [json.loads(line) for line in proc.stdout.splitlines()
+                   if line.strip()]
+        expected = len([ln for ln in lines if ln.strip()])
+        assert len(replies) == expected, (
+            f"expected {expected} replies, got {len(replies)}\n"
+            f"stdout: {proc.stdout!r}")
+        return replies
 
     def test_describe_and_eval(self):
         responses = self._drive([
@@ -546,6 +644,108 @@ class TestAgentProtocol(unittest.TestCase):
         ])
         self.assertFalse(responses[2]["ok"])
         self.assertIn("undefined variable", responses[2]["error"])
+
+    def test_invalid_command_with_stdin_open(self):
+        """A reply must arrive before stdin closes; EOF cannot hide blocking."""
+        import subprocess
+        import sys
+        import threading
+        from subprocess import PIPE
+        root, env = self._agent_env()
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "bruh.repl", "agent"],
+            stdin=PIPE, stdout=PIPE, text=True, env=env, cwd=root)
+        def cleanup():
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            proc.stdout.close()
+
+        self.addCleanup(cleanup)
+        first = []
+
+        def reader():
+            first.append(proc.stdout.readline())
+
+        thread = threading.Thread(target=reader, daemon=True)
+        thread.start()
+        proc.stdin.write(json.dumps({"cmd": "missing"}) + "\n")
+        proc.stdin.flush()
+        thread.join(timeout=15)
+        self.assertTrue(first and first[0].strip(),
+                        "no reply while stdin was still open — agent blocked")
+        reply = json.loads(first[0])
+        self.assertFalse(reply["ok"])
+        self.assertIn("unknown cmd", reply["error"])
+        proc.stdin.close()
+        self.assertEqual(proc.wait(timeout=15), 0)
+
+    def test_mixed_stream_every_line_gets_a_reply(self):
+        """Bad commands, bad JSON and failures interleaved with good work.
+
+        Verifies ordered replies, no stray stdout, output never leaking into
+        the next request, and a successful final evaluation.
+        """
+        raw = [
+            json.dumps({"cmd": "nope"}),                        # unknown cmd
+            json.dumps({"cmd": "goal"}),                        # missing name
+            "{not json at all",                                 # malformed JSON
+            json.dumps({"cmd": "eval"}),                        # missing source
+            json.dumps({"cmd": "eval", "source": 42}),          # non-string source
+            json.dumps({"cmd": "eval", "source": "let x = ("}), # syntax error
+            json.dumps({"cmd": "run", "source": 'goal "boom" { error("kaboom") }'}),
+            json.dumps({"cmd": "goal", "name": "boom"}),        # failed goal
+            json.dumps({"cmd": "eval", "source": 'print("hi"); 6 * 7'}),
+            json.dumps({"cmd": "eval", "source": "1 + 1"}),
+        ]
+        r = self._drive(raw_lines=raw)
+        self.assertEqual(len(r), 10)
+        self.assertFalse(r[0]["ok"])
+        self.assertIn("unknown cmd", r[0]["error"])
+        self.assertFalse(r[1]["ok"])
+        self.assertIn("name", r[1]["error"])
+        self.assertFalse(r[2]["ok"])
+        self.assertIn("bad JSON", r[2]["error"])
+        self.assertFalse(r[3]["ok"])
+        self.assertIn("source", r[3]["error"])
+        self.assertFalse(r[4]["ok"])
+        self.assertIn("source", r[4]["error"])
+        self.assertFalse(r[5]["ok"])
+        self.assertIn("line", r[5]["error"])
+        self.assertTrue(r[6]["ok"])  # declaring a goal is a successful run
+        self.assertFalse(r[7]["ok"])
+        self.assertIn("kaboom", r[7]["error"])
+        self.assertTrue(r[8]["ok"])
+        self.assertEqual(r[8]["result"], "42")
+        self.assertEqual(r[8]["output"], ["hi"])
+        # No output carried into the next request; final evaluation succeeds.
+        self.assertTrue(r[9]["ok"])
+        self.assertEqual(r[9]["result"], "2")
+        self.assertEqual(r[9].get("output", []), [])
+
+    def test_probe_four_line_regression(self):
+        """The brief's regression: two errors, then 'null', then '42'."""
+        r = self._drive(raw_lines=[
+            '{"cmd":"missing"}',
+            '{"cmd":"goal"}',
+            '{"cmd":"eval","source":"let x = 6"}',
+            '{"cmd":"eval","source":"x * 7"}',
+        ])
+        self.assertFalse(r[0]["ok"])
+        self.assertFalse(r[1]["ok"])
+        self.assertTrue(r[2]["ok"])
+        self.assertEqual(r[2]["result"], "null")
+        self.assertTrue(r[3]["ok"])
+        self.assertEqual(r[3]["result"], "42")
+
+    def test_blank_lines_ignored(self):
+        r = self._drive(raw_lines=["", "   ", json.dumps({"cmd": "eval", "source": "1"}), ""])
+        self.assertEqual(len(r), 1)
+        self.assertEqual(r[0]["result"], "1")
 
 
 class TestCalculatorApps(unittest.TestCase):
@@ -670,11 +870,15 @@ class TestWebBridge(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.httpd.shutdown()
+        # Close agent children first, then stop the HTTP loop deterministically:
+        # shutdown -> join the serving thread -> server_close the listening socket.
         with cls.server_module.SESSIONS_LOCK:
             for session in cls.server_module.SESSIONS.values():
-                session.close()
+                session.close()  # closes pipes, waits, kills if needed
             cls.server_module.SESSIONS.clear()
+        cls.httpd.shutdown()
+        cls.thread.join(timeout=10)
+        cls.httpd.server_close()
 
     def post(self, req, sid="test-session"):
         import json

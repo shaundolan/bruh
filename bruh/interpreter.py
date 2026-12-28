@@ -27,11 +27,13 @@ class ReturnSignal(Exception):
 
 
 class BreakSignal(Exception):
-    pass
+    def __init__(self, line=0):
+        self.line = line
 
 
 class ContinueSignal(Exception):
-    pass
+    def __init__(self, line=0):
+        self.line = line
 
 
 class Env:
@@ -101,6 +103,7 @@ class Interpreter:
         self.functions = []              # user-defined function names
         self.memory = {}                 # backing store for remember/recall
         self.call_depth = 0
+        self.loop_depth = 0              # > 0 while inside any while/for body
         self.output = []                 # captured print() output, for tests
         self.audit_log = []              # append-only: denials, grants, capability calls, goal runs
         self.base_dir = "."              # directory that `use "..."` resolves against
@@ -363,13 +366,17 @@ class Interpreter:
 
     def exec_while(self, stmt):
         _, cond, body, line = stmt
-        while truthy(self.eval_expr(cond)):
-            try:
-                self.exec_block_body(body, line)
-            except BreakSignal:
-                break
-            except ContinueSignal:
-                continue
+        self.loop_depth += 1
+        try:
+            while truthy(self.eval_expr(cond)):
+                try:
+                    self.exec_block_body(body, line)
+                except BreakSignal:
+                    break
+                except ContinueSignal:
+                    continue
+        finally:
+            self.loop_depth -= 1
         return None
 
     def exec_for(self, stmt):
@@ -377,15 +384,19 @@ class Interpreter:
         iterable = self.eval_expr(iter_expr)
         if not isinstance(iterable, list):
             raise BruhError(f"for-in expects a list, got {stringify(iterable)}", line)
-        for item in iterable:
-            env = self._current_env()
-            env.define(name, item)
-            try:
-                self.exec_block_body(body, line)
-            except BreakSignal:
-                break
-            except ContinueSignal:
-                continue
+        self.loop_depth += 1
+        try:
+            for item in iterable:
+                env = self._current_env()
+                env.define(name, item)
+                try:
+                    self.exec_block_body(body, line)
+                except BreakSignal:
+                    break
+                except ContinueSignal:
+                    continue
+        finally:
+            self.loop_depth -= 1
         return None
 
     def exec_return(self, stmt):
@@ -396,10 +407,16 @@ class Interpreter:
         raise ReturnSignal(value)
 
     def exec_break(self, stmt):
-        raise BreakSignal()
+        line = stmt[2]
+        if self.loop_depth == 0:
+            raise BruhError("'break' outside of a loop", line)
+        raise BreakSignal(line)
 
     def exec_continue(self, stmt):
-        raise ContinueSignal()
+        line = stmt[2]
+        if self.loop_depth == 0:
+            raise BruhError("'continue' outside of a loop", line)
+        raise ContinueSignal(line)
 
     def exec_try(self, stmt):
         _, body, fallback_expr, line = stmt
@@ -599,6 +616,12 @@ class Interpreter:
                     self.exec_stmt(stmt)
                 except ReturnSignal as ret:
                     return ret.value
+                except (BreakSignal, ContinueSignal) as sig:
+                    # A jump cannot cross a function boundary, even when the
+                    # function was called from inside a loop.
+                    word = "break" if isinstance(sig, BreakSignal) else "continue"
+                    raise BruhError(
+                        f"'{word}' cannot escape function {fn.name!r}", sig.line)
             return None
         finally:
             self.call_depth -= 1

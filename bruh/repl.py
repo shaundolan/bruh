@@ -6,6 +6,8 @@ Modes:
   python -m bruh.repl agent            JSON-lines protocol for LLM orchestrators
 """
 
+import contextlib
+import io
 import json
 import os
 import sys
@@ -127,14 +129,19 @@ def agent_mode(interp):
     """JSON-lines protocol for LLM orchestrators.
 
     Each stdin line is a JSON request; each stdout line is a JSON response.
-    Commands:
+    Exactly one response is emitted per nonblank request line, even when the
+    request is malformed. Commands:
       {"cmd": "describe"}                      -> program self-description
       {"cmd": "eval",  "source": "..."}        -> run source, return last value
       {"cmd": "run",   "source": "..."}        -> run source, discard result
       {"cmd": "goal",  "name": "..."}          -> execute a declared goal
       {"cmd": "audit"}                         -> the audit trail
       {"cmd": "new"}                           -> fresh interpreter (clean capabilities)
-    Responses: {"ok": true, ...} or {"ok": false, "error": "..."}
+    Responses: {"ok": true, ...} or {"ok": false, "error": "..."}.
+
+    Since the reply-dropping fix, 'eval'/'run' require a string 'source' and
+    'goal' requires a string 'name'; a request missing them is answered with
+    an error instead of running an empty program.
     """
     while True:
         try:
@@ -144,61 +151,81 @@ def agent_mode(interp):
         line = line.strip()
         if not line:
             continue
+        payload, replacement = _agent_request(line, interp)
+        if replacement is not None:
+            interp = replacement
+        # Emission happens exactly once, outside any stdout capture, so the
+        # response can never be swallowed into the program's captured output.
+        sys.stdout.write(json.dumps(payload) + "\n")
+        sys.stdout.flush()
 
-        def respond(**payload):
-            payload.setdefault("ok", True)
-            print(json.dumps(payload), flush=True)
 
-        def fail(message):
-            print(json.dumps({"ok": False, "error": message}), flush=True)
+def _agent_request(line, interp):
+    """Validate, dispatch and capture one request line.
 
-        try:
-            req = json.loads(line)
-        except ValueError as exc:
-            fail(f"bad JSON: {exc}")
-            continue
-        if not isinstance(req, dict) or "cmd" not in req:
-            fail("request must be a JSON object with a 'cmd' field")
-            continue
+    Returns (payload, replacement) where payload always carries an 'ok'
+    field and replacement is a fresh Interpreter when the request asked for
+    one ("new"), else None. Errors are payloads, never raised: the protocol
+    must survive any single malformed request.
+    """
+    try:
+        req = json.loads(line)
+    except ValueError as exc:
+        return {"ok": False, "error": f"bad JSON: {exc}"}, None
+    if not isinstance(req, dict) or not isinstance(req.get("cmd"), str):
+        return ({"ok": False,
+                 "error": "request must be a JSON object with a string 'cmd' field"},
+                None)
+    cmd = req["cmd"]
+    if cmd in ("eval", "run") and not isinstance(req.get("source"), str):
+        return {"ok": False, "error": f"'{cmd}' requires a string 'source'"}, None
+    if cmd == "goal" and not isinstance(req.get("name"), str):
+        return {"ok": False, "error": "'goal' requires a string 'name'"}, None
 
-        cmd = req.get("cmd")
-        # The protocol is pure JSON on stdout: program print() output is
-        # captured and returned in the response, never leaked to the wire.
-        import contextlib
-        import io
-        capture = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(capture):
-                offset = len(interp.output)
-                if cmd == "new":
-                    interp = Interpreter(default_registry())
-                    payload = {"result": "fresh interpreter"}
-                elif cmd == "describe":
-                    payload = {"result": interp.describe()}
-                elif cmd == "audit":
-                    payload = {"result": interp.audit_log}
-                elif cmd in ("eval", "run"):
-                    value = interp.run_source(req.get("source", ""))
-                    payload = {"output": interp.output[offset:]}
-                    if cmd == "eval":
-                        payload["result"] = stringify(value)
-                elif cmd == "goal":
-                    name = req.get("name")
-                    if not isinstance(name, str):
-                        fail("'goal' requires a string 'name'")
-                        continue
-                    payload = {"result": interp.run_goal(name),
-                               "output": interp.output[offset:]}
-                else:
-                    fail(f"unknown cmd {cmd!r}")
-                    continue
-        except (ParseError, BruhError) as exc:
-            fail(str(exc))
-            continue
-        except RecursionError:
-            fail("maximum recursion depth exceeded")
-            continue
-        respond(**payload)
+    # The protocol is pure JSON on stdout: program print() output is
+    # captured here and returned in the response, never leaked to the wire.
+    capture = io.StringIO()
+    replacement = None
+    try:
+        with contextlib.redirect_stdout(capture):
+            payload, replacement = _agent_dispatch(cmd, req, interp)
+    except (ParseError, BruhError) as exc:
+        payload = {"ok": False, "error": str(exc)}
+        replacement = None
+    except RecursionError:
+        payload = {"ok": False, "error": "maximum recursion depth exceeded"}
+        replacement = None
+    except Exception as exc:  # never let one bad request kill the session
+        payload = {"ok": False, "error": f"internal error: {type(exc).__name__}: {exc}"}
+        replacement = None
+    payload.setdefault("ok", True)
+    return payload, replacement
+
+
+def _agent_dispatch(cmd, req, interp):
+    """Run one validated request under output capture.
+
+    Returns (payload, replacement): payload holds the response fields
+    (without 'ok', which _agent_request sets), replacement is a fresh
+    Interpreter for "new" and None otherwise.
+    """
+    offset = len(interp.output)
+    if cmd == "new":
+        return {"result": "fresh interpreter"}, Interpreter(default_registry())
+    if cmd == "describe":
+        return {"result": interp.describe()}, None
+    if cmd == "audit":
+        return {"result": interp.audit_log}, None
+    if cmd in ("eval", "run"):
+        value = interp.run_source(req["source"])
+        payload = {"output": interp.output[offset:]}
+        if cmd == "eval":
+            payload["result"] = stringify(value)
+        return payload, None
+    if cmd == "goal":
+        return ({"result": interp.run_goal(req["name"]),
+                 "output": interp.output[offset:]}, None)
+    return {"ok": False, "error": f"unknown cmd {cmd!r}"}, None
 
 
 def _balanced(source):

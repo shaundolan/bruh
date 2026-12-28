@@ -1,0 +1,207 @@
+# bruh after v0.3 | A language for agents that can change their minds
+
+Implementation brief for the local coding agent • baseline 6294755 • proposed direction
+
+## Start here
+
+Build toward this demonstration. Give bruh a goal, two ways to pursue it, a mistaken assumption and a limited budget. Let one approach fail. Let another agent take over from the recorded evidence, finish the job and demonstrate why the answer satisfies the original goal. A human should be able to see what changed, what remains uncertain and which effects actually happened.
+
+The first valuable artifact is a running example of that handoff. Keep it working through every release. Begin with **01 and 02**, then build **03 through 06** as one thin end-to-end experiment. Keep each change independently reviewable. Work in the existing Python host, standard library and .bru files. Everything below that goes beyond v0.3 is a proposal. Do not advertise proposed syntax as runnable.
+
+### Why a language?
+
+Today a caller can address a goal by name. Tomorrow the goal itself should carry the definition of success, the assumptions behind its strategy, the resources it may spend and the evidence another agent needs to continue. These belong together because refactoring the implementation must preserve the contract. An agent should be able to change an algorithm without changing what counts as success.
+
+Keep the original proposal's natural expression, context, initiative and learning. Let a person express purpose in plain language. Turn the parts that matter into explicit checks. Make context a versioned input, let agents propose useful alternatives, and turn durable lessons into reviewed fixtures. Leave genuine ambiguity visible.
+
+## Design discipline from Bashar's Formula
+
+Use [Bashar's five steps](https://www.bashar.org/formula) as creative guidance. The engineering rules below are our interpretation. Apply them both while building bruh and inside the experiments it runs.
+
+| Principle | Local agent practice | Observable language behavior |
+| --- | --- | --- |
+| Follow excitement | Pick the most intriguing feasible question that advances the user's goal. Write down why it could matter. | An agent can nominate a promising strategy and explain its priority. Permission, prerequisites and remaining budget determine eligibility first. |
+| Act fully | Take the chosen idea through a running demo, failure case and measurement. | Run until verified, blocked or out of budget. Save the last complete checkpoint and the specific blocker. |
+| Release insistence on the outcome | Decide what would disprove the idea before implementing it. Let a simpler solution win. | Keep acceptance checks fixed while strategies compete. Preserve counterexamples and allow an honest unresolved result. |
+| Remain constructive | Turn an unexpected failure into a smaller example and a useful next action. | A failure carries its location, observed value and available recovery. A recovered run still records the initial failure. |
+| Examine beliefs | Name the assumption doing the most work. Test it against a case where it might fail. | An assumption can be supported, contradicted or unknown. Contradictions invalidate dependent choices and trigger reconsideration. |
+
+For each experiment, record **question, predicted benefit, smallest test, contrary evidence, decision**. Prefer a short trace over a narrative about the agent's inner state. When two options are equally promising, choose the cheaper reversible one. Never turn enthusiasm into additional authority, silently weakened checks or indefinite retries.
+
+## Review of the current implementation
+
+Reviewed the Python runtime, JSON-lines path, calculators, module handling, example, tests and bootstrap driver. On Windows with Python 3.12.10, the direct suite passed 92 tests. These observations distinguish reproduced behavior from code review.
+
+| Evidence | Consequence | Work |
+| --- | --- | --- |
+| Reproduced in bruh/repl.py, agent_mode. An unknown command and a goal missing its name followed by two valid evals produced only two replies for four requests. Both fail calls run inside redirected stdout. | A synchronous client waiting on readline can wait indefinitely. | 01 |
+| Reproduced with remember, new, then recall in one agent process. The old value 42 came back. bruh/capabilities.py keeps a module-level store. | A new interpreter can inherit the last task's memory. The web demo replaces its process on reset, masking the difference. | 02 |
+| README's let example promises "6". The agent returned "null" for let x = 6 and "42" for x * 7. exec_let returns None. | Clients trained on the example learn the wrong response shape. | 01 |
+| Interpreter.describe reports state already collected by execution. examples/assistant.bru imports a module and prints at top level. | There is no source-only inventory before execution. | 03 |
+| exec_use opens files independently of the capability registry. eval_call evaluates arguments before dispatch. run_goal records a start but discards the function result. | A preview must account for imports and nested effects. A completed call alone cannot establish correctness. | 03–05 |
+| AgentSession.send blocks on a pipe. SESSIONS lives until reset or shutdown. Test run emitted ResourceWarning for main.bru and a listening socket. | Long-lived demos need bounded lifetimes and deterministic cleanup. | 01, 07 |
+| selfhost/run.py infers failure from output containing "Error: ". bru_run already returns "done" or "error". | A successful program can print text that looks like a failure. | 08 |
+
+## Flagship experiment | One goal, two agents, one write
+
+Create examples/reconcile/ with a fixture, runnable program, expected trace and instructions for replaying it in two fresh processes. Use only local data. The task is to total unique invoices in integer cents. The initial data is three rows in this order.
+
+| ID | Cents |
+| --- | ---: |
+| A | 1200 |
+| B | 800 |
+| A | 1200 |
+
+1. Agent A inspects the source. It sees a candidate that sums every row, a candidate that groups by ID and a request to remember the verified total. Inspection executes nothing.
+2. A tries the simple sum under the assumption that IDs are unique. It gets 3200. The checker reports two A rows, expects 2000 and rejects the candidate. Save this counterexample. No remembered value exists.
+3. Stop after one attempt. Export a bounded JSON checkpoint. Agent B starts in a fresh process with the same inputs and a host-approved remaining allowance of one attempt. It can identify the rejected strategy without reading a transcript.
+4. B groups equal invoices by ID, obtains 2000 and passes the independent checker. Preview shows one proposed remember operation. An explicit commit writes once to a test store. Repeating that commit returns the original receipt.
+5. Change the last amount to 1250. The correct result is now an unresolved conflict for A. Neither first-wins nor last-wins is authorized. Ask which record governs. A change to source, fixtures or policy also makes the old checkpoint stale.
+
+Test empty input, reordered rows, distinct IDs with equal amounts, three identical copies, missing IDs, noninteger amounts and zero. Specify that IDs are nonempty strings, amounts are nonnegative integers and booleans are invalid. Keep an independent host oracle plus hand-authored expected cases. An implementation returning the constant 2000 must fail the suite.
+
+### Language sketch for discussion
+
+This is deliberately speculative. Start with the existing grammar for candidate functions and use a small JSON manifest for the experiment. Promote concepts to syntax only after a second example needs them.
+
+~~~bruh
+intent "Count every invoice exactly once"
+
+goal "reconcile" (rows) {
+    require valid_rows(rows)
+    attempt "sum" assuming unique_ids(rows) {
+        return sum_rows(rows)
+    }
+    attempt "group" assuming consistent_amounts(rows) {
+        return total_by_id(rows)
+    }
+    ensure agrees_with_invoices(rows, result)
+    commit { remember("verified_total", result) }
+}
+~~~
+
+In this sketch, require is a hard input check. An assumption is a testable prediction, so the first experiment can deliberately run a pure candidate and compare its prediction with evidence. A known contradiction skips that strategy on resume. Ensure is mandatory for every candidate. Commit is separate and can be refused. Keep hard constraints distinct from predictions even if the syntax changes.
+
+## Implementation queue
+
+### 01 • Make conversation reliable | v0.3 patch
+
+- [x] In tests/test_bruh.py strengthen TestAgentProtocol._drive with sys.executable, a timeout, exit-code assertion, stderr on failure and exact reply count. Support raw lines for malformed JSON. Also test a single invalid command while stdin stays open so EOF cannot hide blocking.
+- [x] In bruh/repl.py split validation, dispatch and emission. Dispatch returns a payload under output capture. Emit exactly once outside capture per nonblank line. Preserve the existing ok, error, result and output fields. Keep blank lines ignored. Require string cmd, source for run/eval and name for goal. Document the change for missing source.
+- [x] Test an unknown command, missing goal name, non-string source, malformed JSON, syntax error, failed goal and successful print in one stream. Verify ordered replies, zero stray stdout, no output carried into the next request and successful final evaluation.
+- [x] Check top-level return, break and continue, including a break inside a function called from a loop. Give invalid control transfers a source-located language error at the correct boundary. Keep valid nested loops and returns working.
+- [x] Fix the README transcript and duplicate fenced command. Close the file in TestModules, then shutdown, join and server_close the HTTP fixture and reap children. Verify a clean stderr run with resource warnings enabled.
+
+**Exit**: the four-line regression below returns four objects in order. The browser and thick-client happy paths still pass.
+
+### 02 • Make a fresh session mean fresh | v0.3 patch
+
+- [ ] Give each default_registry() its own store via a closure. Allow explicit store injection for deliberate sharing. Check for None so an empty supplied store retains its identity. Document ownership when the same registry is reused.
+- [ ] Audit reset_memory callers, migrate fixtures to explicit stores and provide a compatibility note for library users. Do not clear unrelated sessions. Have new use a host-provided factory preserving the original restrictions and resetting per-session state.
+- [ ] Test two simultaneous registries, deliberate sharing, repeated new, separate browser sessions and calculator memory recall. Check globals, grants, audit, output and remembered values independently. Define calculator reset separately from interpreter replacement.
+
+**Exit**: the reset regression returns "null" after new. In a second live session, its own remembered value survives the first session's reset.
+
+### 03 • Inspect before running | first feature
+
+- [ ] Add bruh/analysis.py over the existing tuple AST. Expose inspect_source(source) through bruh/__init__.py, a CLI inspect command and JSON cmd inspect. Leave describe as a live snapshot. Start with file and line locations using existing nodes.
+- [ ] Report agent names, intents, functions, goals, declared capabilities, imported paths, top-level actions, candidate calls and unresolved references. Distinguish declarations under conditional or dynamic control. Traverse arguments, fallback bodies, callbacks and goal bodies. Mark unknown call targets as unknown. Do not infer purity from a missing declaration.
+- [ ] Default to listing use paths without opening them. Offer explicit host-supplied module resolution for a second pass. Track module origin and active import stack. Report cycles with the path chain. Preserve current repeated-import behavior for acyclic execution.
+- [ ] On examples/assistant.bru expect four goals, three capability declarations, helpers.bru, top-level print and zero runtime output. Test with a registry spy and module loader that fail if called. Inspect malformed source and verify a diagnostic without changing current interpreter state.
+
+**Exit**: a fresh agent can find compute and its dependency on sum before any source executes. Golden fixtures distinguish declared, potentially used and actually observed capabilities.
+
+### 04 • Give goals observable results and limits
+
+- [ ] Create a structured goal runner alongside run_goal. Preserve the old completion string for existing callers. Return a typed value in the new interface, keeping null distinct from "null". Define serializable values recursively. Reject functions and unsupported values with a location.
+- [ ] Add stable diagnostic codes alongside readable messages. Include phase, file, line, goal, attempt and a specific next action when known. Record ordered start and finish events for goals and capability calls, denials, fallbacks and budget stops. Use per-run sequence numbers. Return independent event snapshots and omit raw private data by default.
+- [ ] Introduce host-owned limits shared by nested functions, loops, imports and higher-order calls. Charge statements and expression visits, including loop condition checks. Bound output and check range size before allocation. Keep budget termination outside ordinary fallback recovery. Expose units consumed and remaining.
+- [ ] Test an empty loop, recursion, repeated fallback, large range, failed capability and successful recovery. Ensure exactly one terminal event per started operation. A recovered failure must be visible even when the caller ultimately succeeds.
+
+**Exit**: a goal returning 42 yields a number, consumes a reproducible allowance and has matching start/end events. Legacy goal and calculator clients stay green. State clearly that runtime counters cannot interrupt an arbitrary blocking host callback.
+
+### 05 • Let strategies compete under fixed checks
+
+- [ ] Build a small experimental runner in bruh/experiments.py. Read a versioned manifest naming input fixtures, candidate functions, assumptions, independent checker, candidate order, attempt limit and optional proposed effect. Validate names and types before starting. The host supplies the allowed checker and maximum budget.
+- [ ] Run each candidate in a fresh interpreter with copied inputs. Use a minimal registry of deterministic operations. Disable use in the trial profile unless a module is supplied by the host. Capture print locally. Disallow remember and clock access during evaluation, including from nested calls and top-level initialization.
+- [ ] Keep the original input for the checker. Record predicted assumption, observed evidence, candidate value, check verdict and cost separately. Define deterministic ordering by explicit priority then declaration order. Stop at the first verified result or when eligible strategies run out.
+- [ ] Distinguish invalid input, rejected candidate, blocked goal, exhausted allowance and verified result. Only verified results can produce an effect proposal. A failing checker is an error, never a pass. Run the entire invoice matrix before adding grammar.
+
+**Exit**: the first attempt gives a useful counterexample. A wrong constant, hidden side effect or modified check cannot pass the fixture suite. A conflicting invoice yields a focused question and zero writes.
+
+### 06 • Make handoff and replay first-class
+
+- [ ] Add a versioned JSON checkpoint at completed attempt boundaries. Include run ID, program and fixture revisions, checker and policy versions, ordered completed attempts, evidence references, remaining budget, pending action and next eligible strategies. Exclude live frames, credentials and implicit permissions.
+- [ ] Implement inspect, trial, resume and commit as separate operations. Introduce a protocol feature inventory so clients can detect available commands. Old commands retain their response shapes. Use explicit schema versions, stable identifiers and golden request/response pairs.
+- [ ] On resume validate revisions and reconstruct state from trusted inputs. Recheck the result before commit. Reapply current host permissions and remaining limits. Treat imported checkpoints as claims to validate. Reject stale or inconsistent records with a reason and a restart path.
+- [ ] For the demonstration use a host-owned test store with a receipt keyed by run and effect ID. Save the write and receipt together in one transaction, for example using standard-library SQLite. An identical request returns its receipt. The same ID with different content fails. Leave external integrations out until their retry guarantees are defined.
+- [ ] Replay recorded observations without invoking live capabilities. Compare normalized event order, verdicts and values. Exclude timestamps and process IDs. Simulate interruption before commit and after the write but before response delivery. Verify one stored effect across process restarts.
+
+**Exit**: two fresh processes complete the flagship example. The second needs no chat history. A replay has zero live effects. A stale plan cannot commit.
+
+### 07 • Let a human see and steer the experiment
+
+- [ ] Preserve the calculator demo and add a separate local experiment view. Show goal, active assumption, rejected result, evidence, proposed write and pending decision. Provide trial, resume, replay and explicit commit actions. Keep calculations and verdicts in bruh and its checker.
+- [ ] In apps/web/server.py separate the demo's allowed actions from general-purpose agent input. Keep loopback binding. Validate request shape and size before creating a session. Bound concurrent sessions, idle lifetime and response time. Serialize reset and send for each session. Avoid holding the global lock while waiting for a child.
+- [ ] On timeout close and reap the child, mark the session interrupted and offer resume from the last checkpoint. Do not automatically resend a write. In apps/web/index.html order fast successive actions and ignore stale responses after reset.
+- [ ] Test concurrent sessions, reset during an outstanding request, dead child, idle eviction, repeated shutdown and fast calculator input. Use a fake clock and controlled child for deterministic tests.
+
+**Exit**: a human can identify why 3200 was rejected and decide whether to save 2000. Closing the server leaves no worker or listening socket behind.
+
+### 08 • Grow the language and self-hosting together
+
+- [ ] In selfhost/run.py use the actual bru_run return status separately from printed output. Preserve run_bruh0's text interface. Test successful printing of "Error: example", real failure and reuse after failure.
+- [ ] Create tests/conformance/ with a manifest of supported features and expected observations. Run common programs on the host and bruh0. Compare output and normalized errors for recursion, scope, truthiness, short-circuiting, arithmetic, lists and invalid input. Track host-only and bruh0-only features explicitly.
+- [ ] Add a second experiment using a different domain. Have an agent repair a calculator regression from a failing button sequence, preserve all other fixtures and propose a patch for review. Score the patch with held-out sequences. Keep applying the patch a separate decision.
+- [ ] After both examples, write a small language proposal for the constructs that actually helped. Specify grammar, name binding, evaluation order, failure propagation, effect boundaries and migration for identifiers that might become keywords. Prefer contextual keywords. Implement one construct at a time across lexer, parser, runtime, inspection and tests.
+- [ ] Extend bruh0 in measured increments. Start with the smallest missing feature required by a real conformance fixture. Require a demonstrated second-stage bootstrap before claiming the interpreter runs itself.
+
+**Exit**: shared fixtures pass on both engines. Differences are enumerated with minimal examples. Keep any feature that only helped one demo experimental.
+
+## How to decide whether bruh is earning its place
+
+Run the same invoice and calculator tasks with three approaches. Use a small standard-library Python implementation, v0.3 with an external coordinator, and the experimental bruh runner. Hold the model, task prompt, input fixtures, checker, permissions, budget and interruption point constant. Give each agent only the artifacts produced by its approach. Count the coordinator and manifest as part of the implementation.
+
+| Question | Measure | Decision |
+| --- | --- | --- |
+| Can another agent finish correctly? | Successful fresh-process handoffs, repeated attempts and requests for missing context | Require every deterministic handoff fixture to pass without replaying rejected work. |
+| Does the language reduce work? | UTF-8 bytes of handoff context, coordinator lines, tool calls and elapsed time | Aim for at least 30% less median handoff context than the better baseline at equal correctness. Treat this as a target to test. |
+| Does it preserve the user's constraints? | Incorrect accepted results, duplicate writes, writes after denial, checks silently skipped | Any occurrence blocks promotion. |
+| Does failure teach the next agent something? | Fraction of failures carrying a location, failed condition, observation and next permissible action | Require all curated failure cases to contain the relevant fields without inventing evidence. |
+| Is new syntax helping? | Compare manifest and language variants on both examples. Count edits needed to add a strategy and change a checker. | Keep the library form if syntax adds cost without improving comprehension or reducing mistakes. |
+
+First run deterministic fixtures locally. If a model harness is available, run five paired trials per task and approach, alternate order and publish the raw counts and medians. Treat small samples as exploratory. Record unavailable comparisons as unmeasured. Save results in docs/experiments/ with the commit, environment, commands and the strongest counterexample. If a simpler baseline wins, keep what it taught us and revise the design.
+
+## Local verification and handoff
+
+Run from PowerShell in the repo. These commands use current entry points. The two protocol probes intentionally expose v0.3 behavior before patches.
+
+~~~powershell
+Set-Location C:\Workspace\bruh
+$env:PYTHONPATH = (Get-Location).Path
+python -W default tests\test_bruh.py
+python -m unittest discover -s tests -p "test_*.py"
+python -m bruh.repl run examples\assistant.bru --goal compute
+python selfhost\run.py selfhost\demo.bru
+
+@(
+  '{"cmd":"missing"}'
+  '{"cmd":"goal"}'
+  '{"cmd":"eval","source":"let x = 6"}'
+  '{"cmd":"eval","source":"x * 7"}'
+) | python -m bruh.repl agent
+
+@(
+  '{"cmd":"run","source":"capability remember; remember(1, 42)"}'
+  '{"cmd":"new"}'
+  '{"cmd":"eval","source":"capability recall; recall(1)"}'
+) | python -m bruh.repl agent
+~~~
+
+Expected after patches: the first stream returns two errors, then "null" and "42". The second returns three successes ending in "null". The assistant computes 150. The bootstrap demo includes fib(10) = 55. Use discovery for new test modules. Check the process exit code as well as stdout.
+
+At the end of each work session, leave a concise note with the completed item, files changed, exact checks and results, assumption challenged, unresolved issue and smallest next runnable experiment. Update checkboxes only with evidence. Preserve the historical proposal. Keep the current README accurate for shipped behavior.
+
+**First assignment to paste into the local agent**
+
+> Read docs/agent-roadmap.md and inspect the working tree. Start with 01. Demonstrate the missing replies with a failing regression, fix the response boundary and verify the full suite. Continue to 02 in a separate change, then make the source-only inspection demo in 03 work. Keep the invoice handoff as the destination. After each step report what the evidence changed about your approach. Leave unrelated user edits intact.

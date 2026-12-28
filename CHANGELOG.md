@@ -5,6 +5,35 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Agent protocol reliability: every nonblank input line now gets exactly one
+  reply. Previously a failed request could return inside redirected stdout,
+  so the error JSON was swallowed and a synchronous client blocked on
+  `readline` forever (queue item 01).
+- `break` / `continue` outside a loop, or escaping a function body (including
+  a `break` inside a function called from a loop), now raise a source-located
+  language error instead of crashing the host with an uncaught Python
+  exception (queue item 01).
+- Test-suite resource hygiene: module files closed, web-bridge fixture
+  shuts down its HTTP server, joins its thread and closes the listening
+  socket, and child agent processes are reaped. A `python -W default` run is
+  now warning-free.
+
+### Changed
+
+- The agent protocol now validates requests up front: `eval` and `run`
+  require a string `source` field, `goal` requires a string `name` field, and
+  `cmd` must be a string. Violations return an error reply and execute
+  nothing. All failures — bad JSON, syntax errors, runtime errors, internal
+  errors — come back as `{"ok": false, "error": "..."}` payloads; nothing is
+  raised across the protocol boundary.
+- README agent-protocol transcript corrected: `eval` of `let x = 6` returns
+  `"result": "null"` (a `let` produces no value), and `run` replies carry
+  only `output`, never `result`.
+
 ## [0.3.0] - 2026-12-28
 
 First public release. Published as an open-source project at

@@ -6,7 +6,9 @@
 // (--vm, IR-2) with VM-enforced execution budgets (--budget N). Both
 // tiers must stay byte-identical to each other and to the Python
 // oracle on the conformance fixtures (native/run_differential.py runs
-// all three ways). Execution snapshots (IR-3) are the next stage.
+// all three ways). Execution snapshots (IR-3) land in the VM tier:
+// --snapshot-out PATH --snapshot-each N append deterministic JSONL
+// machine-state records for replay/evidence.
 //
 // Semantics follow the Python reference implementation (the oracle):
 //   - VR-1: tagged values, never shape-dispatched (VR-2). Maps are
@@ -68,10 +70,18 @@
 //     evaluates the expression before reporting "'return' outside of
 //     a function", where the AST engine errors first. No fixture
 //     covers it; recorded, not inherited.
+//   - Snapshots (IR-3) are VM-only, JSONL, one object per line: seq,
+//     pc, instr, ticks, budget, stack, frames, calls, loops, traps,
+//     grants. grants is reserved empty until capability statements
+//     land (queue 17); closures record by name. Non-finite floats are
+//     quoted strings (JSON has no NaN/Infinity). The writer is flushed
+//     before exit on every path, so a budget error still leaves the
+//     snapshots recorded up to that point.
 
 use std::cell::RefCell;
 use std::env;
 use std::fs;
+use std::io::BufWriter;
 use std::process::exit;
 use std::rc::Rc;
 
@@ -1873,9 +1883,13 @@ fn main() {
     // Flags first (order-independent), then exactly one program path.
     // Default execution stays the AST engine (IR-1 debug tier); --vm
     // selects the bytecode VM (IR-2), --budget N enables VM-enforced
-    // instruction budgets (native-only; the host has no budget).
+    // instruction budgets (native-only; the host has no budget), and
+    // --snapshot-out/--snapshot-each turn on VM IR-3 snapshots.
+    let usage = "usage: bruh [--vm] [--budget N] [--snapshot-out PATH] [--snapshot-each N] <program.bru>";
     let mut use_vm = false;
     let mut budget: Option<u64> = None;
+    let mut snap_out: Option<String> = None;
+    let mut snap_each: Option<u64> = None;
     let mut rest: Vec<String> = Vec::new();
     let raw: Vec<String> = env::args().skip(1).collect();
     let mut i = 0;
@@ -1884,7 +1898,7 @@ fn main() {
             use_vm = true;
         } else if raw[i] == "--budget" {
             if i + 1 >= raw.len() {
-                eprintln!("usage: bruh [--vm] [--budget N] <program.bru>");
+                eprintln!("{}", usage);
                 exit(2);
             }
             match raw[i + 1].parse::<u64>() {
@@ -1895,13 +1909,39 @@ fn main() {
                 }
             }
             i += 1;
+        } else if raw[i] == "--snapshot-out" {
+            if i + 1 >= raw.len() {
+                eprintln!("{}", usage);
+                exit(2);
+            }
+            snap_out = Some(raw[i + 1].clone());
+            i += 1;
+        } else if raw[i] == "--snapshot-each" {
+            if i + 1 >= raw.len() {
+                eprintln!("{}", usage);
+                exit(2);
+            }
+            match raw[i + 1].parse::<u64>() {
+                Ok(n) if n > 0 => snap_each = Some(n),
+                _ => {
+                    eprintln!("Error: --snapshot-each wants a positive integer");
+                    exit(2);
+                }
+            }
+            i += 1;
         } else {
             rest.push(raw[i].clone());
         }
         i += 1;
     }
+    // Snapshots are a VM-tier feature (IR-3); the AST tier has no
+    // instruction stream to record.
+    if (snap_out.is_some() || snap_each.is_some()) && !use_vm {
+        eprintln!("Error: --snapshot-out/--snapshot-each require --vm");
+        exit(2);
+    }
     if rest.len() != 1 {
-        eprintln!("usage: bruh [--vm] [--budget N] <program.bru>");
+        eprintln!("{}", usage);
         exit(2);
     }
     let src = match fs::read_to_string(&rest[0]) {
@@ -1930,6 +1970,15 @@ fn main() {
     // harness compares error text byte-for-byte.
     if use_vm {
         let mut engine = vm::Vm::new(budget);
+        if let Some(path) = &snap_out {
+            match fs::File::create(path) {
+                Ok(file) => engine.set_snapshots(BufWriter::new(file), snap_each.unwrap_or(1)),
+                Err(e) => {
+                    eprintln!("Error: cannot write {}: {}", path, e);
+                    exit(2);
+                }
+            }
+        }
         if let Err(err) = engine.run_program(&stmts) {
             eprintln!("Error: {}", err);
             exit(1);

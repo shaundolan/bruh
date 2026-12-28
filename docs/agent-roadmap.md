@@ -356,8 +356,13 @@ through both engines and requires byte-identical output.
   introspection state the native engine does not carry yet.
 - [x] Bytecode VM (IR-2): instruction inventory and VM-enforced
   budgets done behind `--vm`/`--budget`, differential suite now
-  three-way (oracle/AST/VM), 19/19 byte-identical. Execution
-  snapshots (IR-3) land in the next increment.
+  three-way (oracle/AST/VM), 19/19 byte-identical.
+- [x] Execution snapshots (IR-3): `--snapshot-out`/`--snapshot-each`
+  serialize full VM state to deterministic JSONL - machine state
+  recorded per dispatch, flushed on every exit path - and the
+  differential harness folds snapshot determinism into the PASS
+  criterion: 19/19 fixtures three-way byte-identical with
+  byte-identical snapshot files across paired runs.
 
 **Exit**: `bruh.exe` executes the conformance subset
 byte-identically with no Python in the chain, then carries

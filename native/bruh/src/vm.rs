@@ -31,11 +31,19 @@
 // callee is caught by the caller's try, and Break/Continue/Return propagate
 // through try like host exception classes.
 //
-// Execution snapshots (IR-3) are deferred to the next increment; the Mark
-// machinery below is the unwind primitive they will build on.
+// Execution snapshots (IR-3): with --snapshot-out PATH and
+// --snapshot-each N the VM appends one JSON object per line capturing
+// full machine state before every Nth instruction dispatch (instruction
+// pointer, value stack, variable environments, call/loop/trap stacks,
+// budget counters). Snapshots are deterministic: the same program and
+// flags produce byte-identical files across runs (the replay contract
+// in docs/native-spec.md). Capability grant state is reserved and
+// recorded as an empty list until queue 17.
 // ---------------------------------------------------------------------------
 
 use std::cell::RefCell;
+use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::mem;
 use std::rc::Rc;
 
@@ -109,6 +117,108 @@ fn instr_line(i: &Instr) -> usize {
         | Instr::ForBegin(_, ln, ..)
         | Instr::Tick(ln) => *ln,
         _ => 0,
+    }
+}
+
+// Short spec-facing name of an instruction, for snapshot records. The
+// names follow the spec's IR-2 inventory wording (docs/native-spec.md
+// section 3), which is the encoding-independent contract.
+fn instr_name(i: &Instr) -> &'static str {
+    match i {
+        Instr::LoadConst(_) => "load-const",
+        Instr::LoadName(..) => "load-name",
+        Instr::StoreName(_) => "store-name",
+        Instr::AssignName(..) => "assign-name",
+        Instr::Pop => "pop",
+        Instr::Dup => "dup",
+        Instr::Binary(..) => "binary",
+        Instr::Unary(..) => "unary",
+        Instr::MakeList(_) => "make-list",
+        Instr::MakeMap(..) => "make-map",
+        Instr::IndexGet(_) => "index-get",
+        Instr::IndexSetVar(..) => "index-set",
+        Instr::Call(..) => "call",
+        Instr::MakeFn(_) => "make-fn",
+        Instr::Return(_) => "return",
+        Instr::Break(_) => "break",
+        Instr::Continue(_) => "continue",
+        Instr::Jump(_) => "jump",
+        Instr::JumpIfFalsy(_) => "jump-if-falsy",
+        Instr::JumpIfTruthy(_) => "jump-if-truthy",
+        Instr::BlockBegin => "block-begin",
+        Instr::BlockEnd => "block-end",
+        Instr::WhileBegin(..) => "while-begin",
+        Instr::WhileEnd => "while-end",
+        Instr::ForBegin(..) => "for-begin",
+        Instr::ForStep(_) => "for-step",
+        Instr::TryBegin(_) => "try-begin",
+        Instr::TryEnd => "try-end",
+        Instr::Tick(_) => "tick",
+        Instr::CheckCapability => "check-capability",
+    }
+}
+
+// Hand-rolled JSON writers for snapshot records (the crate keeps zero
+// dependencies). Strings escape ", \ and control characters; floats
+// that are not finite are quoted strings (JSON has no NaN/Infinity).
+fn json_escape(s: &str, out: &mut String) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+// Values serialize per VR-3: maps keep insertion order as JSON objects,
+// closures are recorded by name (their bytecode is not machine state).
+fn json_value(v: &Value, out: &mut String) {
+    match v {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Int(i) => out.push_str(&i.to_string()),
+        Value::Float(f) => {
+            if f.is_finite() {
+                out.push_str(&f.to_string());
+            } else {
+                json_escape(&f.to_string(), out);
+            }
+        }
+        Value::Str(s) => json_escape(s, out),
+        Value::List(l) => {
+            out.push('[');
+            for (n, x) in l.iter().enumerate() {
+                if n > 0 {
+                    out.push(',');
+                }
+                json_value(x, out);
+            }
+            out.push(']');
+        }
+        Value::Map(m) => {
+            out.push('{');
+            for (n, (k, x)) in m.iter().enumerate() {
+                if n > 0 {
+                    out.push(',');
+                }
+                json_escape(k, out);
+                out.push(':');
+                json_value(x, out);
+            }
+            out.push('}');
+        }
+        Value::Fn(f) => {
+            out.push_str("{\"fn\":");
+            json_escape(&f.name, out);
+            out.push('}');
+        }
     }
 }
 
@@ -455,6 +565,14 @@ pub struct Vm {
     budget: Option<u64>,
     ticks: u64,
     fn_table: Vec<FnTemplate>,
+    // IR-3 execution snapshots: writer + cadence + counters. snap_each
+    // is 0 when snapshots are off; snap_seq numbers the emitted records
+    // from 0; snap_count counts dispatches so records land every
+    // snap_each instructions (deterministic: no wall-clock or entropy).
+    snap_writer: Option<BufWriter<File>>,
+    snap_each: u64,
+    snap_seq: u64,
+    snap_count: u64,
 }
 
 impl Vm {
@@ -468,6 +586,26 @@ impl Vm {
             budget,
             ticks: 0,
             fn_table: Vec::new(),
+            snap_writer: None,
+            snap_each: 0,
+            snap_seq: 0,
+            snap_count: 0,
+        }
+    }
+
+    // Enable IR-3 snapshots: one JSON record per line, every `each`
+    // instruction dispatches. The caller owns opening the file.
+    pub fn set_snapshots(&mut self, writer: BufWriter<File>, each: u64) {
+        self.snap_writer = Some(writer);
+        self.snap_each = each.max(1);
+    }
+
+    // Snapshots must be flushed before main() calls process::exit(),
+    // which skips destructors; run_program does this on every exit
+    // path (Ok and Err), so partial snapshots survive budget errors.
+    fn flush_snapshots(&mut self) {
+        if let Some(w) = self.snap_writer.as_mut() {
+            let _ = w.flush();
         }
     }
 
@@ -476,7 +614,9 @@ impl Vm {
         c.compile_program(stmts);
         self.fn_table = c.fn_table;
         let code = Rc::new(FnCode { instructions: c.out });
-        let _ = self.execute(&code)?;
+        let out = self.execute(&code);
+        self.flush_snapshots();
+        out?;
         Ok(())
     }
 
@@ -620,6 +760,84 @@ impl Vm {
     // Dispatch loop
     // -----------------------------------------------------------------------
 
+    // IR-3 snapshot: one JSON object per line, hand-rolled (zero
+    // dependencies). Records are deterministic - two runs of the same
+    // program and flags produce byte-identical files, which is the
+    // replay/evidence contract in docs/native-spec.md.
+    fn snapshot_line(&self, pc: usize, instr: &Instr) -> String {
+        let mut s = String::new();
+        s.push('{');
+        s.push_str("\"seq\":");
+        s.push_str(&self.snap_seq.to_string());
+        s.push_str(",\"pc\":");
+        s.push_str(&pc.to_string());
+        s.push_str(",\"instr\":");
+        json_escape(instr_name(instr), &mut s);
+        s.push_str(",\"ticks\":");
+        s.push_str(&self.ticks.to_string());
+        s.push_str(",\"budget\":");
+        match self.budget {
+            Some(b) => s.push_str(&b.to_string()),
+            None => s.push_str("null"),
+        }
+        s.push_str(",\"stack\":[");
+        for (n, v) in self.stack.iter().enumerate() {
+            if n > 0 {
+                s.push(',');
+            }
+            json_value(v, &mut s);
+        }
+        s.push_str("],\"frames\":[");
+        for (n, frame) in self.frames.iter().enumerate() {
+            if n > 0 {
+                s.push(',');
+            }
+            let vars = frame.borrow();
+            s.push('[');
+            for (m, (name, v)) in vars.iter().enumerate() {
+                if m > 0 {
+                    s.push(',');
+                }
+                s.push_str("{\"name\":");
+                json_escape(name, &mut s);
+                s.push_str(",\"value\":");
+                json_value(v, &mut s);
+                s.push('}');
+            }
+            s.push(']');
+        }
+        s.push_str("],\"calls\":[");
+        for (n, cf) in self.call_stack.iter().enumerate() {
+            if n > 0 {
+                s.push(',');
+            }
+            json_escape(&cf.fn_name, &mut s);
+        }
+        s.push_str("],\"loops\":[");
+        for (n, lc) in self.loop_stack.iter().enumerate() {
+            if n > 0 {
+                s.push(',');
+            }
+            s.push_str("{\"var\":");
+            json_escape(&lc.var, &mut s);
+            s.push_str(",\"idx\":");
+            s.push_str(&lc.idx.to_string());
+            s.push('}');
+        }
+        s.push_str("],\"traps\":[");
+        for (n, tc) in self.try_stack.iter().enumerate() {
+            if n > 0 {
+                s.push(',');
+            }
+            s.push_str(&tc.handler_pc.to_string());
+        }
+        // Capability grant state: reserved per the spec, empty until
+        // capability statements land (queue 17).
+        s.push_str("],\"grants\":[]");
+        s.push('}');
+        s
+    }
+
     fn execute(&mut self, code: &Rc<FnCode>) -> Result<Value, RuntimeError> {
         let mut pc: usize = 0;
         loop {
@@ -638,6 +856,20 @@ impl Vm {
                         format!("execution budget exceeded ({} steps)", b),
                         line,
                     ));
+                }
+            }
+            // IR-3 snapshot hook: record state before every Nth
+            // dispatch, after the budget check (so the budget error is
+            // never skipped). Snapshots are deterministic - no clock,
+            // no entropy - which is what makes replay/evidence work.
+            if self.snap_each > 0 {
+                self.snap_count += 1;
+                if self.snap_count % self.snap_each == 0 {
+                    let line = self.snapshot_line(pc, &code.instructions[pc]);
+                    self.snap_seq += 1;
+                    if let Some(w) = self.snap_writer.as_mut() {
+                        let _ = writeln!(w, "{}", line);
+                    }
                 }
             }
             let instr = code.instructions[pc].clone();

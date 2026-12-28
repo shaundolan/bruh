@@ -5,7 +5,10 @@ The Python implementation is the behavioral oracle for the migration
 the program three ways - once through the Python Interpreter, once
 through the native bruh.exe AST engine, and once through the native
 bytecode VM tier (--vm) - and requires all three outputs to be
-byte-identical.
+byte-identical. It then runs the VM tier twice more with execution
+snapshots enabled (--snapshot-out/--snapshot-each, IR-3) and requires
+the two JSONL snapshot files to be byte-identical: the deterministic
+replay/evidence contract from docs/native-spec.md.
 
 Python appears here only as test tooling, never in the production
 chain. Usage:
@@ -16,6 +19,7 @@ chain. Usage:
 import os
 import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -88,6 +92,26 @@ def native_run(exe, path, vm=False):
     return "error", (proc.stderr or proc.stdout).strip()
 
 
+def snapshot_deterministic(exe, path, each=1):
+    """IR-3 determinism check: run the VM twice with execution
+    snapshots and require the two JSONL files to be byte-identical.
+
+    Cadence 1 snapshots EVERY dispatch, so even fixtures that error on
+    the third instruction leave evidence. Snapshot files survive error
+    runs too (the writer is flushed before exit on every path).
+    """
+    blobs = []
+    for tag in ("a", "b"):
+        fd, tmp = tempfile.mkstemp(suffix=".jsonl", prefix="bruh_snap_")
+        os.close(fd)
+        argv = [exe, "--vm", "--snapshot-out", tmp, "--snapshot-each", str(each), path]
+        subprocess.run(argv, capture_output=True)
+        with open(tmp, "rb") as f:
+            blobs.append(f.read())
+        os.remove(tmp)
+    return len(blobs[0]) > 0 and blobs[0] == blobs[1]
+
+
 def main():
     exe = default_exe()
     if "--exe" in sys.argv:
@@ -103,9 +127,11 @@ def main():
         host_status, host_text = host_run(path)
         ast_status, ast_text = native_run(exe, path)
         vm_status, vm_text = native_run(exe, path, vm=True)
+        snap_ok = snapshot_deterministic(exe, path)
         # Error fixtures pass when all three engines fail with identical
         # status and text; success fixtures require all three to succeed.
-        if host_status == ast_status == vm_status and host_text == ast_text == vm_text:
+        # Snapshots must be byte-identical across two identical VM runs.
+        if host_status == ast_status == vm_status and host_text == ast_text == vm_text and snap_ok:
             print("PASS  %s" % name)
         else:
             failures += 1
@@ -113,9 +139,11 @@ def main():
             print("  host status=%s output=%r" % (host_status, host_text))
             print("  ast  status=%s output=%r" % (ast_status, ast_text))
             print("  vm   status=%s output=%r" % (vm_status, vm_text))
+            print("  snapshots deterministic: %s" % snap_ok)
 
     total = len(FIXTURES)
-    print("%d/%d fixtures byte-identical across host/ast/vm" % (total - failures, total))
+    print("%d/%d fixtures byte-identical across host/ast/vm, snapshots deterministic"
+          % (total - failures, total))
     return 0 if failures == 0 else 1
 
 

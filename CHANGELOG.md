@@ -28,6 +28,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Queue 15 increment 5: execution snapshots (IR-3) in the VM
+  tier. `--snapshot-out PATH --snapshot-each N` append one JSON
+  object per line capturing full machine state before every Nth
+  instruction dispatch: instruction pointer, value stack, variable
+  environments, call/loop/trap stacks and budget counters. The
+  serializer is hand-rolled so the crate keeps zero dependencies;
+  non-finite floats are quoted strings and closures record by
+  name. Snapshots are deterministic - no clock, no entropy - so
+  two runs of the same program and flags produce byte-identical
+  files, and the writer is flushed before exit on every path,
+  which means even a budget error leaves the snapshots recorded
+  up to that point. The differential harness folds this in as a
+  PASS criterion (cadence 1: every dispatch is recorded):
+  19/19 fixtures three-way byte-identical with byte-identical
+  snapshot files across paired runs. Capability grant state is
+  reserved and recorded as an empty list until queue 17.
 - Queue 15 increment 4: bytecode VM tier (IR-2) behind --vm.
   `bruh.exe` now compiles programs to a stack-machine instruction
   list and executes it in a bytecode VM with the same shared

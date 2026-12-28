@@ -280,14 +280,20 @@ Queue 12 exposed the gap: 289 unit tests passed while the shipped
 driver commands against the committed artifacts. A passing suite is
 not a passing demo.
 
-- [ ] End-to-end regressions run the read-only driver commands
+- [x] End-to-end regressions run the read-only driver commands
   (`replay`, `conflict`) in-process against the committed
   `checkpoint.json` and fixtures, asserting exit status and the
   honesty lines the demo prints (tolerated fields, `writes: none`),
   without touching `receipts.db` or rewriting any committed artifact.
-- [ ] The state files are proven untouched: the regressions fingerprint
+  Evidence: `TestExampleReconcile` loads the shipped `driver.py` and
+  runs both commands; replay must exit 0 with `differences: none` and
+  the tolerance note, conflict must exit 0 unresolved with no
+  `STORE CHANGED` (commit d0adcf6).
+- [x] The state files are proven untouched: the regressions fingerprint
   `checkpoint.json` and `receipts.db` before and after and fail if
-  either changed.
+  either changed. Evidence: both tests SHA-256 the two files around
+  the run and assert byte-identical state; suites green at 293 OK
+  (commit d0adcf6).
 
 **Exit**: a future change to the attempt-record schema or the driver
 fails the test suite, not just the demo.

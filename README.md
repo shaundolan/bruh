@@ -413,7 +413,7 @@ bruh/
 tests/
   golden/
     protocol_pairs.json  golden request/response pairs for the agent protocol
-  test_bruh.py      291 tests: lexer, parser, semantics, agentic features, protocol,
+  test_bruh.py      293 tests: lexer, parser, semantics, agentic features, protocol,
                     checkpoints, receipt store, calculator apps, repair driver,
                     thick client, web bridge, self-host, beliefsing, beliefs
   test_web.py       21 tests: web session manager, HTTP bridge, steering worker

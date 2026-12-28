@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- End-to-end regressions for the shipped reconcile demo (queue 13):
+  `TestExampleReconcile` runs the read-only `driver.py` commands
+  (`replay`, `conflict`) against the committed artifacts and
+  fingerprint-proves `checkpoint.json`/`receipts.db` untouched. A
+  schema or driver change now fails the suite, not just the demo.
 - Epistemic status on experiment attempts (queue 11) — every attempt
   record now carries a tagged belief: the candidate's assumption stays
   `told`, blocked attempts are `cannot-know`, rejected attempts are

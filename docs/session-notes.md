@@ -4,6 +4,29 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## Queue 13: the flagship demo gets its own regressions (2026-12-28)
+
+- Completed: closed the gap queue 12 exposed - the unit suite was
+  green while the shipped demo was broken, because nothing ran
+  `examples/reconcile/driver.py` against the committed artifacts.
+  `TestExampleReconcile` (tests/test_bruh.py) loads the driver
+  in-process and runs the read-only commands: `replay` must exit 0
+  with `differences: none`, name the tolerated additive fields, and
+  report the receipt store untouched; `conflict` must exit 0
+  unresolved with no `STORE CHANGED`. Both fingerprint
+  `checkpoint.json` and `receipts.db` (SHA-256) before/after and fail
+  if either byte changed. Files: `tests/test_bruh.py` (commit d0adcf6;
+  roadmap opened in 69442e3).
+- Checks: 293 test_bruh OK (291 + 2 new), state files byte-identical
+  after the run; full unit run 314 OK.
+- Assumption challenged: I assumed in-process imports of the driver
+  were safe from any cwd - verified first (`HERE`/`REPO` are
+  `__file__`-relative, `__main__` guarded) before writing the test.
+- Unresolved: none. Next: remaining honest trust-model rows (OS-level
+  isolation, taint tracking, statement-count budget with callback
+  interrupt, automatic intent matcher) - each is a larger single
+  cycle.
+
 ## Queue 12: replays stop reporting false drift (2026-12-28)
 
 - Completed: queue 11's new `belief`/`assumption_belief` attempt fields

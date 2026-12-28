@@ -730,6 +730,101 @@ class TestTamperEvidentTrail(unittest.TestCase):
         self.assertIsNone(interp.audit_trail)
 
 
+class TestInformationFlow(unittest.TestCase):
+    """Queue 09 item 2: information-flow control on the remember channel.
+
+    A probe confirmed a program granted both remember and recall could
+    route recalled data into a new remembered write with no host check.
+    The shipped protections: the trial profile denies persistent-memory
+    capabilities by default, the two-sided gate lets a host grant recall
+    without remember, and default_registry accepts an opt-in flow_policy
+    the host checks on every write.
+    """
+
+    ROUTE_SRC = '''
+capability remember
+capability recall
+remember("fresh:seed", 7)
+let x = recall("fresh:seed")
+remember("copy", x)
+'''
+
+    def test_flow_policy_rejects_unchecked_write(self):
+        store = {}
+        reg = default_registry(store=store,
+                               flow_policy=lambda key, value: False)
+        interp = Interpreter(reg)
+        with self.assertRaises(BruhError) as ctx:
+            interp.run_source(self.ROUTE_SRC)
+        self.assertIn("flow policy", str(ctx.exception))
+        self.assertEqual(store, {})
+
+    def test_flow_policy_lets_host_approved_writes_through(self):
+        store = {}
+        reg = default_registry(
+            store=store, flow_policy=lambda key, value: key.startswith("fresh:"))
+        interp = Interpreter(reg)
+        with self.assertRaises(BruhError) as ctx:
+            interp.run_source(self.ROUTE_SRC)
+        self.assertIn("flow policy", str(ctx.exception))
+        # The approved seed write landed; the re-remembered recalled value
+        # did not. The host, not the program, decided each write.
+        self.assertEqual(store, {"fresh:seed": 7})
+
+    def test_recall_without_remember_cannot_route(self):
+        full = default_registry()
+        interp = Interpreter({"recall": full["recall"]})
+        with self.assertRaises(BruhError):
+            interp.run_source(self.ROUTE_SRC)
+        events = [(entry["event"], entry.get("name"))
+                  for entry in interp.audit_log]
+        self.assertIn(("capability_denied", "remember"), events)
+
+    def test_trial_profile_denies_persistent_memory_by_default(self):
+        from bruh.experiments import run_experiment
+        source = '''
+capability remember
+capability recall
+fn f(input) {
+    return input
+}
+'''
+        manifest = {"version": 1, "candidates": [
+            {"name": "c", "fn": "f", "assumption": "assumption"}]}
+        report = run_experiment(source, manifest, [1, 2],
+                                lambda fixture, value: value == [1, 2])
+        self.assertEqual(report["outcome"], "blocked")
+        self.assertIn("remember", report["attempts"][0]["error"])
+
+    def test_trial_profile_honors_host_flow_policy(self):
+        from bruh.experiments import run_experiment
+        store = {}
+        full = default_registry(
+            store=store,
+            flow_policy=lambda key, value: key.startswith("fresh:"))
+        registry = {name: full[name] for name in ("remember", "recall")}
+        source = '''
+capability remember
+capability recall
+fn f(input) {
+    remember("fresh:seed", input)
+    let x = recall("fresh:seed")
+    remember("copy", x)
+    return x
+}
+'''
+        manifest = {"version": 1, "candidates": [
+            {"name": "c", "fn": "f", "assumption": "assumption"}]}
+        report = run_experiment(source, manifest, [41],
+                                lambda fixture, value: value == 41,
+                                registry=registry)
+        self.assertEqual(report["outcome"], "blocked")
+        self.assertIn("flow policy", report["attempts"][0]["error"])
+        # Only the host-approved write reached persistent memory, even
+        # though the candidate held both capabilities.
+        self.assertEqual(store, {"fresh:seed": [41]})
+
+
 class TestModules(unittest.TestCase):
     def test_use_relative_file(self):
         import os

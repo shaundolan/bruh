@@ -1664,6 +1664,93 @@ class TestSelfHosted(unittest.TestCase):
         self.assertIn("outer got:", out)
         self.assertIn("mid", out)
 
+    # --- maps (proposal section 4; bruh0's last language increment) ---
+
+    def test_map_literal_read(self):
+        status, out = self._status('let m = {"a": 1}\nprint(str(m["a"]))')
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "1")
+
+    def test_map_multiple_keys(self):
+        status, out = self._status(
+            'let m = {"a": 1, "b": 2}\n'
+            'print(str(m["a"]))\nprint(str(m["b"]))')
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "1\n2")
+
+    def test_map_missing_key_error(self):
+        status, out = self._status(
+            'let m = {"a": 1}\nprint(m["c"])')
+        self.assertEqual(status, "error")
+        self.assertIn("no key 'c' in map", out)
+
+    def test_map_non_string_key_error(self):
+        status, out = self._status(
+            'let m = {"a": 1}\nprint(m[1])')
+        self.assertEqual(status, "error")
+        self.assertIn("map keys must be strings, got 1", out)
+
+    def test_map_in_list(self):
+        status, out = self._status(
+            'let l = [{"a": 1}, {"a": 2}]\nprint(str(l[1]["a"]))')
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "2")
+
+    def test_map_values_evaluated_once_each(self):
+        status, out = self._status(
+            'fn f() {\nprint("side")\nreturn 7\n}\n'
+            'let m = {"x": f(), "y": f()}\nprint(str(m["x"]))')
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "side\nside\n7")
+
+    def test_map_duplicate_key_last_wins(self):
+        status, out = self._status(
+            'let m = {"a": 1, "a": 2}\nprint(str(m["a"]))')
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "2")
+
+    def test_map_bare_word_key_rejected(self):
+        # Recorded divergence: the host parser accepts bare-word keys;
+        # bruh0 follows the proposal's string-keys-only rule.
+        status, out = self._status('let m = {a: 1}\nprint(str(m["a"]))')
+        self.assertEqual(status, "error")
+        self.assertIn("map key must be a string", out)
+
+    def test_map_number_key_rejected(self):
+        status, out = self._status('let m = {1: 2}\nprint(str(m[1]))')
+        self.assertEqual(status, "error")
+        self.assertIn("map key must be a string", out)
+
+    def test_map_read_in_condition(self):
+        status, out = self._status(
+            'let m = {"ok": true}\nif m["ok"] {\nprint("yes")\n}')
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "yes")
+
+    def test_map_statement_block_unaffected(self):
+        # A brace in statement position is still a block, not a map.
+        status, out = self._status(
+            '{\nlet m = {"a": 1}\nprint(str(m["a"]))\n}')
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "1")
+
+    def test_empty_map_is_falsy(self):
+        # {} evaluates to an empty list on bruh0, so it is falsy -
+        # matching the host truthy() rule (section 5).
+        status, out = self._status('let m = {}\nif m {\nprint("t")\n} else {\nprint("f")\n}')
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "f")
+
+    def test_string_and_list_index_unchanged(self):
+        # Regression: indexing a string or list still rides the host's
+        # _read_index with its exact messages.
+        status, out = self._status('let s = "abc"\nprint(s[0])')
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "a")
+        status, out = self._status("let xs = [1, 2, 3]\nprint(xs[5])")
+        self.assertEqual(status, "error")
+        self.assertIn("out of range", out)
+
     def test_cli_success_printing_error_text(self):
         # queue-08 regression: run.py must exit 0 when the program
         # succeeds, even though its output starts with "Error: ".

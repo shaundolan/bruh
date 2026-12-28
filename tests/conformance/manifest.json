@@ -6,7 +6,6 @@
   },
   "normalization": "Error comparisons strip a leading 'Error: ' and any 'line <n>: ' prefix from both engines. bruh0 error line numbers refer to bruh0.bru's own source lines and are meaningless per fixture, so they are always stripped. Host messages keep their wording; bruh0 wording differences are recorded as divergent fixtures.",
   "host_only_features": [
-    "map literals and map indexing (fixtures/divergent/host_only_map.bru)",
     "sort(), range(), map(), filter(), reduce(), keys() builtins (fixtures/divergent/host_only_sort_range.bru covers sort/range)",
     "escaping closures: a function that outlives its defining call sees the defining environment (fixtures/divergent/escaping_closure.bru); bruh0 snapshots and restores a private frame per call",
     "agents / goals / intents / capabilities / audit statements",
@@ -121,7 +120,7 @@
       "agreement": "same",
       "host": { "status": "done", "output": "empty list: falsy" },
       "bruh0": { "status": "done", "output": "empty list: falsy" },
-      "note": "Was divergent until bruh0 is_truthy falsifies [] as well, aligning bruh0 with the host truthy() rule (docs/language-proposal.md section 5). Empty maps remain unreachable on bruh0 (no map literals)."
+      "note": "Was divergent until bruh0 is_truthy falsifies [] as well, aligning bruh0 with the host truthy() rule (docs/language-proposal.md section 5). Empty maps are now reachable on bruh0 ({} evaluates to [], so an empty map is falsy, matching the host)."
     },
     {
       "name": "list_index_assign",
@@ -187,13 +186,13 @@
       "note": "Was divergent until bruh0 learned break/continue (docs/language-proposal.md section 2). Both are contextual keywords in statement position; a break escaping a function body errors on bruh0 (documented v0 limit)."
     },
     {
-      "name": "host_only_map",
-      "file": "fixtures/divergent/host_only_map.bru",
-      "area": "host-only tracking",
-      "agreement": "divergent",
-      "host": { "status": "done", "output": "1" },
-      "bruh0": { "status": "error", "output_contains": "unexpected token: {" },
-      "note": "Host-only feature: map literals and map indexing."
+      "name": "map_literal",
+      "file": "fixtures/map_literal.bru",
+      "area": "maps",
+      "agreement": "same",
+      "host": { "status": "done", "output": "1\n2\n10\nmissing" },
+      "bruh0": { "status": "done", "output": "1\n2\n10\nmissing" },
+      "note": "Was host-only until bruh0 learned map literals (docs/language-proposal.md section 4). Recorded divergences this fixture does not exercise: bruh0 maps are lists of pairs (the host registry has no dict constructor), so str(map)/print(map) differ; len(map) works on bruh0 but errors on the host; for-in over a map works on bruh0 but the host rejects it; {} and [] are indistinguishable on bruh0; bruh0 rejects bare-word keys that the host parser accepts (string keys only, per the proposal); error line numbers are bruh0.bru's own. Both engines agree on string-key reads, duplicate-key last-wins, missing-key errors, and non-string-key errors."
     },
     {
       "name": "try_fallback",

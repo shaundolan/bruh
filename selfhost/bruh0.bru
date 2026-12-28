@@ -11,8 +11,8 @@
 #               while, for (with break/continue), try/fallback,
 #               return, bare blocks, expression statements
 #   expressions: numbers, strings, true/false/null, identifiers, list
-#                literals, indexing, calls, unary - / not, * / %,
-#                + -, comparisons, and / or
+#                literals, map literals (string keys), indexing, calls,
+#                unary - / not, * / %, + -, comparisons, and / or
 #   builtins available to interpreted programs: print, len, str, num, error
 #
 # Known v0 limitations (honest scope):
@@ -22,7 +22,6 @@
 #   - break/continue cannot cross a function-call boundary the way the
 #     host's exceptions do (bruh0 signals are return values), so a
 #     signal that escapes a function body is an error
-#   - no maps in the target
 #   - functions must be defined before first call at top level
 
 # ---------------------------------------------------------------- state ---
@@ -460,6 +459,35 @@ fn parse_primary() {
         eat_op("]")
         return ["list", items]
     }
+    if peek_op("{") {
+        # Map literal, expression position only (docs/language-proposal.md
+        # section 4). String keys only: the host is more lenient (bare
+        # words parse as keys); bruh0 follows the proposal. A brace in
+        # statement position is still a block - parse_stmt handles it
+        # before expressions are parsed, matching the host's structural
+        # disambiguation.
+        tpos = tpos + 1
+        let pairs = []
+        while true {
+            skip_nls()
+            if peek_op("}") {
+                break
+            }
+            let kt = peek()
+            if kt[0] != "str" {
+                error("map key must be a string, got " + str(kt[1]))
+            }
+            tpos = tpos + 1
+            eat_op(":")
+            pairs = pairs + [[kt[1], parse_expr()]]
+            skip_nls()
+            if peek_op(",") {
+                tpos = tpos + 1
+            }
+        }
+        tpos = tpos + 1
+        return ["map", pairs]
+    }
     error("unexpected token: " + str(t[1]))
     return null
 }
@@ -478,6 +506,39 @@ fn vset(lst, i, val) {
         k = k + 1
     }
     return out
+}
+
+# A bruh0 map is a list of [key, value] pairs, so shape-checking is
+# structural: a string is out (a string equals its own str()), and
+# anything else must be a list whose every element is a 2-element
+# list with a string first element. len() raises on numbers in the
+# host, so the scan runs inside try/fallback - bruh0 function bodies
+# execute on the host, which makes the host's try the catching
+# mechanism (section 3). An empty list is vacuously map-shaped; that
+# ambiguity with {} is a recorded divergence.
+fn is_map_shape(v) {
+    if v == str(v) {
+        return false
+    }
+    try {
+        let i = 0
+        while i < len(v) {
+            let p = v[i]
+            if p == str(p) {
+                return false
+            }
+            if len(p) != 2 {
+                return false
+            }
+            if p[0] != str(p[0]) {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    } fallback {
+        return false
+    }
 }
 
 fn gget(name) {
@@ -535,8 +596,8 @@ fn is_truthy(v) {
         return false
     }
     # Aligned with the host truthy(): an empty list is falsy
-    # (docs/language-proposal.md section 5). Empty maps are unreachable
-    # here because bruh0 has no map literals yet.
+    # (docs/language-proposal.md section 5). An empty map literal
+    # evaluates to an empty list, so empty maps are falsy too.
     if v == [] {
         return false
     }
@@ -565,6 +626,20 @@ fn ev(e) {
         let i = 0
         while i < len(e[1]) {
             out = out + [ev(e[1][i])]
+            i = i + 1
+        }
+        return out
+    }
+    if k == "map" {
+        # Keys and values are evaluated left to right, once each, at
+        # literal evaluation (docs/language-proposal.md section 4).
+        # bruh0 maps are lists of [key, value] pairs: the host registry
+        # has no dict constructor, so pairs are the only representation
+        # bruh0 can build.
+        let out = []
+        let i = 0
+        while i < len(e[1]) {
+            out = out + [[e[1][i][0], ev(e[1][i][1])]]
             i = i + 1
         }
         return out
@@ -631,7 +706,29 @@ fn ev(e) {
         return null
     }
     if k == "index" {
-        return ev(e[1])[ev(e[2])]
+        let base = ev(e[1])
+        let idx = ev(e[2])
+        if is_map_shape(base) {
+            if idx != str(idx) {
+                error("map keys must be strings, got " + str(idx))
+                return null
+            }
+            # Last matching pair wins, matching the host's dict
+            # semantics for duplicate keys.
+            let i = len(base) - 1
+            while i >= 0 {
+                if base[i][0] == idx {
+                    return base[i][1]
+                }
+                i = i - 1
+            }
+            error("no key '" + idx + "' in map")
+            return null
+        }
+        # Not map-shaped: fall through to host indexing, which raises
+        # the host's exact messages (index must be an integer, got ...;
+        # index N out of range; cannot index into ...).
+        return base[idx]
     }
     if k == "call" {
         return call_fn(e[1], e[2])

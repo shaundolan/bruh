@@ -1,0 +1,10 @@
+# Map literal and map indexing (docs/language-proposal.md section 4).
+# Both engines read string-keyed maps the same way. bruh0 represents
+# maps as lists of pairs, so this fixture only reads values - it never
+# prints a map directly (str(map) differs by representation).
+let m = {"a": 1, "b": 2}
+print(str(m["a"]))
+print(str(m["b"]))
+let l = [{"x": 10}]
+print(str(l[0]["x"]))
+try { print(m["c"]) } fallback { print("missing") }

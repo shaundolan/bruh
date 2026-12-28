@@ -4,6 +4,86 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## Review hardening, derived explanations and the trust model (2026-12-28)
+
+- **Completed:** an independent review of the 06a/06b work surfaced five
+  high-severity gaps; all five are fixed and each is independently
+  reviewable. (1) `resume_experiment` now invokes the host `input_validator`
+  AND `conflict_check` on both the continue and the commit-recheck paths,
+  sharing one `_screen_inputs` helper with `run_experiment` - stale or
+  conflicting input can no longer ride through a resume. (2) ONE attempt
+  limit is enforced: the manifest governs, and a checkpoint whose recorded
+  budget contradicts the manifest is rejected ("the manifest governs").
+  (3) Verification stays distinct from strategy attempts: the commit
+  recheck lands in `report["verification"]`, never in `attempts`, and a
+  spent run is terminal (`ask_human` with an explicit problem statement,
+  not a silent resumable state). (4) `bruh/analysis.py` no longer crashes
+  on a `try` fallback that is a plain expression (block-tag check
+  `fallback[0] == "block"`), and agent bodies - which execute at load -
+  are correctly propagated as top-level actions. (5) `RecursionError` no
+  longer escapes the host: `run_goal_structured` returns a structured
+  `recursion_exhausted` diagnostic with exactly one terminal `goal_finish`
+  at every phase boundary, and an experiment search blocks a runaway
+  candidate (error_code `recursion_exhausted`) and continues with the
+  remaining candidates. Separately, the flagship driver's counterexample
+  explanation was hardcoded prose ("two rows with id A and expects 2000")
+  that stayed true only for the shipped fixture; `explain_first_attempt`
+  now derives duplicate ids, amounts and the governing total from the
+  actual fixture and report, and `examples/reconcile/expected-trace.md`
+  was updated with the new output plus a paragraph on why explanations
+  must be derived. The driver also passes `conflict_check` into both the
+  stage-b and stale resumes (defense in depth). Finally, the trust-model
+  essay is codified as `docs/trust-model.md`: trust classification table
+  (verify()/receipt() marked PROPOSED and explicitly non-runnable), seven
+  principles, reference-monitor architecture (NIST + both OWASP links),
+  an honest current-state table, the explicit "not yet a security sandbox"
+  statement, Bashar's fifth-principle mapping (told/observed/established/
+  authorized/cannot-know) and the defining principle. Roadmap gains queue
+  item 09 (hostile-author hardening); roadmap 06 checkboxes are now
+  ticked, each backed by shipped code and the checks below; README
+  (layout, test counts, Honest scope + trust-model link) and CHANGELOG
+  updated.
+- **Files changed:** bruh/checkpoints.py, bruh/experiments.py,
+  bruh/analysis.py, bruh/runner.py, tests/test_bruh.py (+10 tests: 4
+  inspection regressions, 1 structured-runner recursion test, 1 runaway
+  candidate test, plus the 5 resume regressions from earlier in the
+  session), examples/reconcile/driver.py,
+  examples/reconcile/expected-trace.md, docs/trust-model.md (new),
+  docs/agent-roadmap.md, README.md, CHANGELOG.md, docs/session-notes.md.
+- **Checks and results:** `python -B tests\test_bruh.py` -> Ran 198 tests,
+  OK. `python -m unittest discover -s tests -p "test_*.py"` -> 198 OK.
+  `python -W default tests\test_bruh.py` -> 198 OK, zero warnings.
+  Independent review script (external to this repo) -> 12/12 green.
+  `python -m bruh.repl run examples\assistant.bru --goal compute` ->
+  Sum 150 + "goal 'compute' completed". `python selfhost\run.py
+  selfhost\demo.bru` -> fib(10) = 55. Protocol probes -> rc 0, results 42
+  and 2. All six reconcile driver commands (stage-a, stage-b, replay,
+  conflict, stale, matrix) re-verified from a clean state (checkpoint.json
+  and receipts.db deleted first). Hardcoded-explanation probe with
+  different data (rows X=450, Y=200, X=450; governing total 650): the
+  derived explanation names id 'X' and 650 and never mentions A/2000 -
+  "PROBE OK" (probe file deleted; not part of the repo).
+- **Assumption challenged:** that a written explanation is a detail. It
+  is not: the driver's stale prose was a program asserting facts its data
+  did not support - "the calculation worked, the explanation was false."
+  Explanations must be derived from evidence or removed. Secondarily:
+  that resume could trust its earlier screening - it cannot; the host
+  re-screens at resume because inputs and policy can change between
+  processes.
+- **Unresolved issue:** the trust-model status table is honest about the
+  gaps: protected audit trail, information-flow control and intent
+  verification are missing, and the interpreter shares one OS process
+  with the host, so it is not a sandbox yet. Queue item 09 tracks closing
+  them. Optional review follow-up (06b enhancement): structured checker
+  observations (which rows conflicted, what was rejected, what is
+  expected) alongside the boolean verdict, while keeping boolean-checker
+  compatibility.
+- **Smallest next runnable experiment:** queue item 07 - the local web
+  steering view over the reconcile experiment (loopback server, bound
+  sessions, serialized reset+send, timeout -> close+reap+interrupted+offer
+  resume, no auto-resend, stale-response ordering in index.html), tested
+  with a fake clock and a controlled child process.
+
 ## Item 06a - Handoff checkpoints, resume and receipt store (2026-12-28)
 
 - **Completed:** queue item 06, part one (infrastructure; the flagship

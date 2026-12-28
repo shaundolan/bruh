@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Trust model document (`docs/trust-model.md`): codifies the design
+  assumption that every program author could be actively dishonest.
+  Classifies every statement an agent program can make (claimed /
+  declared / observed / static analysis / authorized / recorded, plus
+  proposed `verify()` and `receipt()` marked explicitly as
+  non-runnable), states seven principles (zero implicit trust, intent
+  is a claim, externally owned permissions, independent verification,
+  monitor-originated audit, specific verification, legitimate
+  uncertainty), an honest status table of shipped vs. missing
+  protections, and the explicit statement that the interpreter is not
+  yet a security sandbox. Adds roadmap queue item 09 (hostile-author
+  hardening) and a README link.
+- Resume hardening after an independent review: `resume_experiment` now
+  accepts the same `input_validator` and `conflict_check` the fresh-run
+  path uses and screens the current input before continuing and before
+  the commit recheck (sharing one `_screen_inputs` helper with
+  `run_experiment`). `validate_checkpoint` rejects a checkpoint whose
+  recorded budget contradicts the manifest - the manifest governs. A
+  commit recheck is reported under `report["verification"]`, never as a
+  new strategy attempt, and a run with a spent allowance ends in a
+  terminal `ask_human` instead of silently allowing more work.
 - Handoff and replay infrastructure (queue item 06, part one):
   `bruh.checkpoints` exports versioned JSON checkpoints (schema 1) from
   completed `run_experiment` reports - run id, sha256 revisions of program
@@ -32,6 +53,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with its command inventory and `PROTOCOL_SCHEMA`; golden
   request/response pairs in `tests/golden/protocol_pairs.json` pin old
   response shapes.
+- Flagship handoff demonstration (`examples/reconcile/`, queue item 06
+  part two): one goal, two candidate strategies, one committed write,
+  staged across two fresh processes (`stage-a`, `stage-b`) with `replay`,
+  `conflict`, `stale` and `matrix` commands for the remaining brief
+  scenarios, plus `expected-trace.md` to replay against. A rejected
+  candidate's counterexample explanation is derived from the actual
+  fixture and report at runtime - never from hardcoded prose - so the
+  driver cannot report facts its data does not support.
 - Manifest-driven experiment runner (queue item 05): `bruh.experiments.run_experiment`
   (host API, with `ExperimentError` and `MANIFEST_VERSION`). A versioned
   manifest names candidate functions with predicted assumptions, a
@@ -81,6 +110,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `bruh.analysis.inspect_source` no longer crashes on a `try` whose
+  fallback is a plain expression (previously treated as a block), and
+  agent bodies - which execute at load - are now correctly reported as
+  top-level actions.
+- `RecursionError` (deeply nested source or runaway candidate) no longer
+  escapes the host as an uncaught exception: `run_goal_structured`
+  returns a structured `recursion_exhausted` diagnostic with exactly one
+  terminal event, and an experiment search blocks the runaway candidate
+  and continues with the remaining candidates.
 - Session memory is no longer shared between interpreters. `remember`
   values survived `new`, so a fresh session could inherit the last task's
   memory. Each `default_registry()` now owns its memory via a closure

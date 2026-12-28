@@ -382,12 +382,18 @@ bruh/
 tests/
   golden/
     protocol_pairs.json  golden request/response pairs for the agent protocol
-  test_bruh.py      187 tests: lexer, parser, semantics, agentic features, protocol,
+  test_bruh.py      198 tests: lexer, parser, semantics, agentic features, protocol,
                     checkpoints, receipt store, calculator apps, thick client,
                     web bridge, self-hosting
 examples/
   assistant.bru     agent + intents + capabilities + goals + maps + audit
   helpers.bru       module loaded via use "helpers.bru"
+  reconcile/        flagship handoff example (queue item 06): one goal, two
+                    candidates, one committed write, across two fresh processes
+docs/
+  agent-roadmap.md  post-v0.3 implementation brief and queue
+  session-notes.md  newest-first work-session notes
+  trust-model.md    how bruh constrains authority under a hostile-author model
 apps/
   calc.bru          calculator ENGINE in pure bruh (zero UI, capability-gated)
   thick_client.py   tkinter thick client driving calc.bru in-process
@@ -405,7 +411,7 @@ bruh_agent_language_proposal.md   historical design doc (superseded by this code
 ```bat
 set PYTHONPATH=%CD%
 
-REM full test suite (must be 92 passing, zero failures)
+REM full test suite (all must pass, zero failures)
 python tests\test_bruh.py
 
 REM a single test class
@@ -438,6 +444,13 @@ beyond the capability registry. What it *is*: a complete, tested implementation
 of a language whose safety model and introspection are native, so an AI agent
 can load, inspect, restrict, and verify programs in a way Python and Java can
 only approximate with external tooling.
+
+That safety model is still growing. bruh ships a host-owned capability
+gate, an independent checker, budget limits and receipt stores, but the
+interpreter is **not yet a security sandbox for hostile programs**. The
+design direction — every declaration treated as a claim, every permission
+externally granted, every consequential action independently observed —
+is written down in [docs/trust-model.md](docs/trust-model.md).
 
 ## License
 

@@ -1,0 +1,41 @@
+# Approach C candidate program: written for the experimental bruh0
+# runner (selfhost/bruh0.bru), not the v0.3 host. Same goal, same two
+# candidates, same assumptions and priorities as the approach B
+# manifest. bruh0 has no range() and no built-in sum, so every loop
+# here is a plain while loop and every map read is an index.
+# This file's revision hash is the program revision in the checkpoint.
+
+fn sum_rows(rows) {
+    let total = 0
+    let i = 0
+    while i < len(rows) {
+        let row = rows[i]
+        total = total + row["cents"]
+        i = i + 1
+    }
+    return total
+}
+
+fn seen_before(rows, rid, i) {
+    let j = 0
+    while j < i {
+        if rows[j]["id"] == rid {
+            return true
+        }
+        j = j + 1
+    }
+    return false
+}
+
+fn total_by_id(rows) {
+    let total = 0
+    let i = 0
+    while i < len(rows) {
+        let row = rows[i]
+        if not seen_before(rows, row["id"], i) {
+            total = total + row["cents"]
+        }
+        i = i + 1
+    }
+    return total
+}

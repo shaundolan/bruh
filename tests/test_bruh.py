@@ -1190,10 +1190,7 @@ class TestWebBridge(unittest.TestCase):
     def tearDownClass(cls):
         # Close agent children first, then stop the HTTP loop deterministically:
         # shutdown -> join the serving thread -> server_close the listening socket.
-        with cls.server_module.SESSIONS_LOCK:
-            for session in cls.server_module.SESSIONS.values():
-                session.close()  # closes pipes, waits, kills if needed
-            cls.server_module.SESSIONS.clear()
+        cls.httpd.manager.shutdown_all()  # closes every session, kills+reaps
         cls.httpd.shutdown()
         cls.thread.join(timeout=10)
         cls.httpd.server_close()

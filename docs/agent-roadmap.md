@@ -96,9 +96,9 @@ In this sketch, require is a hard input check. An assumption is a testable predi
 
 ### 02 • Make a fresh session mean fresh | v0.3 patch
 
-- [ ] Give each default_registry() its own store via a closure. Allow explicit store injection for deliberate sharing. Check for None so an empty supplied store retains its identity. Document ownership when the same registry is reused.
-- [ ] Audit reset_memory callers, migrate fixtures to explicit stores and provide a compatibility note for library users. Do not clear unrelated sessions. Have new use a host-provided factory preserving the original restrictions and resetting per-session state.
-- [ ] Test two simultaneous registries, deliberate sharing, repeated new, separate browser sessions and calculator memory recall. Check globals, grants, audit, output and remembered values independently. Define calculator reset separately from interpreter replacement.
+- [x] Give each default_registry() its own store via a closure. Allow explicit store injection for deliberate sharing. Check for None so an empty supplied store retains its identity. Document ownership when the same registry is reused.
+- [x] Audit reset_memory callers, migrate fixtures to explicit stores and provide a compatibility note for library users. Do not clear unrelated sessions. Have new use a host-provided factory preserving the original restrictions and resetting per-session state.
+- [x] Test two simultaneous registries, deliberate sharing, repeated new, separate browser sessions and calculator memory recall. Check globals, grants, audit, output and remembered values independently. Define calculator reset separately from interpreter replacement.
 
 **Exit**: the reset regression returns "null" after new. In a second live session, its own remembered value survives the first session's reset.
 

@@ -42,9 +42,17 @@ HELP = """  let x = 42                  bind a value
   .help / .quit"""
 
 
+#: Host-provided factory for session registries. Every new session (startup
+#: and the agent protocol's "new" command) calls this, so a host can swap in
+#: a registry that preserves its own restrictions while resetting per-session
+#: state. Each default_registry() owns its memory, so the default factory
+#: already gives a new session a fresh remember/recall store.
+REGISTRY_FACTORY = default_registry
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    interp = Interpreter(default_registry())
+    interp = Interpreter(REGISTRY_FACTORY())
 
     if argv and argv[0] == "run" and len(argv) >= 2:
         return run_file(argv[1], argv[2:], interp)
@@ -211,7 +219,9 @@ def _agent_dispatch(cmd, req, interp):
     """
     offset = len(interp.output)
     if cmd == "new":
-        return {"result": "fresh interpreter"}, Interpreter(default_registry())
+        # A fresh session: fresh interpreter with its own memory store.
+        # The host-provided factory keeps any host-applied restrictions.
+        return {"result": "fresh interpreter"}, Interpreter(REGISTRY_FACTORY())
     if cmd == "describe":
         return {"result": interp.describe()}, None
     if cmd == "audit":

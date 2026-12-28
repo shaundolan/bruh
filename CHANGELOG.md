@@ -7,8 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `bruh.repl.REGISTRY_FACTORY`: a host-provided factory for session
+  registries. Both the CLI startup and the agent protocol's `new` command
+  build interpreters through it, so a host can swap in a registry that
+  preserves its own restrictions while resetting per-session state
+  (queue item 02).
+
 ### Fixed
 
+- Session memory is no longer shared between interpreters. `remember`
+  values survived `new`, so a fresh session could inherit the last task's
+  memory. Each `default_registry()` now owns its memory via a closure
+  (queue item 02).
 - Agent protocol reliability: every nonblank input line now gets exactly one
   reply. Previously a failed request could return inside redirected stdout,
   so the error JSON was swallowed and a synchronous client blocked on
@@ -33,6 +45,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README agent-protocol transcript corrected: `eval` of `let x = 6` returns
   `"result": "null"` (a `let` produces no value), and `run` replies carry
   only `output`, never `result`.
+
+### Deprecated
+
+- `bruh.capabilities.reset_memory` is a no-op kept for backwards
+  compatibility. Memory used to live in one module-level store; each
+  registry now owns its own, so a global clear is unnecessary and cannot
+  distinguish sessions. Library users: build a fresh
+  `default_registry()` per test instead, or pass an explicit `store=`
+  dict to share memory deliberately (queue item 02).
 
 ## [0.3.0] - 2026-12-28
 

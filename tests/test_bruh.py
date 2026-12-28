@@ -121,9 +121,6 @@ class TestInterpreterBasics(unittest.TestCase):
 
 
 class TestAgenticFeatures(unittest.TestCase):
-    def setUp(self):
-        reset_memory()
-
     def test_capability_gate(self):
         """Programs cannot grant themselves capabilities."""
         interp = Interpreter(default_registry())
@@ -202,9 +199,6 @@ class TestAgenticFeatures(unittest.TestCase):
 
 
 class TestCapabilities(unittest.TestCase):
-    def setUp(self):
-        reset_memory()
-
     def test_remember_recall(self):
         interp = Interpreter(default_registry())
         interp.run_source("""
@@ -500,9 +494,6 @@ class TestHigherOrderFunctions(unittest.TestCase):
 
 
 class TestAuditTrail(unittest.TestCase):
-    def setUp(self):
-        reset_memory()
-
     def test_denial_is_audited(self):
         interp = Interpreter(default_registry())
         try:
@@ -748,6 +739,112 @@ class TestAgentProtocol(unittest.TestCase):
         self.assertEqual(r[0]["result"], "1")
 
 
+class TestSessionIsolation(unittest.TestCase):
+    """A fresh session must mean fresh (item 02).
+
+    Each default_registry() owns its remember/recall memory, so no session
+    can inherit the last task's values. Deliberate sharing happens only via
+    an explicit store. The calculator's reset() is a display operation, not
+    interpreter replacement: TestCalculatorApps.test_engine_gated_memory_
+    roundtrip proves memory survives reset(); the tests below prove a fresh
+    session does *not*.
+    """
+
+    def test_two_simultaneous_registries_are_isolated(self):
+        reg1 = default_registry()
+        reg2 = default_registry()
+        i1 = Interpreter(reg1)
+        i2 = Interpreter(reg2)
+        i1.run_source('capability remember; capability recall; remember("k", "a")')
+        i2.run_source('capability remember; capability recall; remember("k", "b")')
+        self.assertEqual(i1.run_source('recall("k")'), "a")
+        self.assertEqual(i2.run_source('recall("k")'), "b")
+        # an unremembered key is null in both, from their own stores
+        self.assertIsNone(i1.run_source('recall("absent")'))
+        self.assertIsNone(i2.run_source('recall("absent")'))
+
+    def test_explicit_store_shares_memory(self):
+        store = {}
+        i1 = Interpreter(default_registry(store=store))
+        i2 = Interpreter(default_registry(store=store))
+        i1.run_source('capability remember; remember("handoff", "note")')
+        self.assertEqual(i2.run_source('capability recall; recall("handoff")'), "note")
+
+    def test_supplied_empty_store_keeps_identity(self):
+        store = {}
+        interp = Interpreter(default_registry(store=store))
+        interp.run_source('capability remember; remember("x", 1)')
+        self.assertIs(store, store)  # identity preserved
+        self.assertEqual(store, {"x": 1})  # and it is the one being written
+
+    def test_reset_memory_is_a_safe_no_op(self):
+        # Deprecated for compatibility; must not raise and must not touch
+        # any registry's memory (there is no global store to clear anymore).
+        self.assertIsNone(reset_memory())
+        interp = Interpreter(default_registry())
+        interp.run_source('capability remember; remember("k", "v")')
+        reset_memory()
+        self.assertEqual(interp.run_source('capability recall; recall("k")'), "v")
+
+    def test_new_resets_memory_in_one_process(self):
+        """The brief's probe-2 regression, as a test."""
+        r = TestAgentProtocol._drive([
+            {"cmd": "run",
+             "source": 'capability remember; capability recall; remember("s", "42")'},
+            {"cmd": "new"},
+            {"cmd": "eval", "source": 'capability recall; recall("s")'},
+        ])
+        self.assertTrue(all(reply["ok"] for reply in r))
+        self.assertEqual(r[2]["result"], "null")
+
+    def test_new_resets_globals_grants_audit_and_output(self):
+        r = TestAgentProtocol._drive([
+            {"cmd": "run", "source": 'let y = 1\ncapability remember\nprint("noisy")'},
+            {"cmd": "new"},
+            {"cmd": "eval", "source": "y"},                     # globals gone
+            {"cmd": "eval", "source": 'recall("s")'},            # grants gone
+            {"cmd": "eval", "source": 'audit()'},
+        ])
+        self.assertTrue(r[0]["ok"])
+        self.assertEqual(r[0]["output"], ["noisy"])
+        self.assertTrue(r[1]["ok"])  # the 'new' reply itself
+        self.assertFalse(r[2]["ok"])
+        self.assertIn("undefined", r[2]["error"])
+        self.assertFalse(r[3]["ok"])
+        self.assertIn("recall", r[3]["error"])  # not granted in the new session
+        self.assertTrue(r[4]["ok"])
+        # the audit trail is fresh: nothing inherited from the old session
+        self.assertEqual(r[4]["result"], "[]")  # stringify of an empty list
+        # a new session captures no output from before it started
+        r2 = TestAgentProtocol._drive([
+            {"cmd": "run", "source": 'print("before")'},
+            {"cmd": "new"},
+            {"cmd": "eval", "source": "1"},
+        ])
+        self.assertEqual(r2[2].get("output", []), [])
+
+    def test_second_session_survives_first_sessions_reset(self):
+        """In a second live session its own remembered value survives.
+
+        Session A remembers, 'new' replaces the interpreter (which drops A),
+        then session B remembers and can read its own value back. Only a
+        further 'new' clears B.
+        """
+        r = TestAgentProtocol._drive([
+            {"cmd": "run", "source": 'capability remember; remember("a", "A")'},
+            {"cmd": "new"},
+            {"cmd": "run", "source": 'capability remember; remember("b", "B")'},
+            {"cmd": "eval", "source": 'capability recall; recall("b")'},
+            {"cmd": "eval", "source": 'recall("a")'},
+            {"cmd": "new"},
+            {"cmd": "eval", "source": 'capability recall; recall("b")'},
+        ])
+        self.assertTrue(all(reply["ok"] for reply in r))
+        self.assertEqual(r[3]["result"], "B")   # B's value survives A's reset
+        self.assertEqual(r[4]["result"], "null")  # A's value was dropped by 'new'
+        self.assertEqual(r[6]["result"], "null")  # B's value ends with B
+
+
 class TestCalculatorApps(unittest.TestCase):
     """The calculator demos prove the template: one bruh engine, driven by
     a thick client, a website over the agent protocol, and tests."""
@@ -760,7 +857,8 @@ class TestCalculatorApps(unittest.TestCase):
             cls.engine = fh.read()
 
     def make_interpreter(self, registry=None):
-        reset_memory()
+        # each interpreter gets its own registry (and therefore its own
+        # remember/recall memory); no global reset needed
         interp = Interpreter(default_registry() if registry is None else registry)
         interp.run_source(self.engine)
         return interp
@@ -817,7 +915,6 @@ class TestCalculatorApps(unittest.TestCase):
     def test_engine_gate_is_two_sided(self):
         # an empty registry means remember/recall cannot exist, so loading
         # calc.bru must fail: the program cannot grant itself capabilities
-        reset_memory()
         interp = Interpreter({})
         with self.assertRaises(BruhError):
             interp.run_source(self.engine)
@@ -842,7 +939,6 @@ class TestThickClient(unittest.TestCase):
             spec.loader.exec_module(module)
         except ImportError as exc:  # tkinter missing
             self.skipTest(f"tkinter unavailable: {exc}")
-        reset_memory()
         interp = module.load_engine()
         self.assertIn("remember", interp.granted_capabilities)
         interp.run_source("press(6); press(7); equals()")

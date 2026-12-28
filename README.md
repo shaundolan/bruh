@@ -10,7 +10,7 @@ and a JSON protocol for machine orchestration.
 
 Everything here actually runs: lexer, recursive-descent parser, tree-walking
 interpreter, capability registry, REPL, agent protocol server, a self-hosted
-interpreter written in bruh, and a 101-test suite. No placeholders.
+interpreter written in bruh, and a 108-test suite. No placeholders.
 
 ```
 bruh> let x = 6
@@ -199,6 +199,8 @@ is captured and returned in the response — it never pollutes the wire.
 `name` field. A request missing these gets an error reply and executes
 nothing - the agent never has to guess whether partial input ran.
 
+`new` means fresh in every sense: the replacement interpreter has its own remember/recall memory, no globals, no capability grants and an empty audit trail, so a session can never inherit the previous task state.
+
 Errors come back as `{"ok": false, "error": "..."}`. Every capability grant,
 call, denial, and goal run appends to the audit trail, so an orchestrating
 agent can always answer *what did this program do to my machine?*
@@ -302,7 +304,7 @@ bruh/
   capabilities.py   default offline-safe capability registry
   repl.py           CLI: run files / goals, interactive REPL, agent protocol
 tests/
-  test_bruh.py      101 tests: lexer, parser, semantics, agentic features, protocol,
+  test_bruh.py      108 tests: lexer, parser, semantics, agentic features, protocol,
                     calculator apps, thick client, web bridge, self-hosting
 examples/
   assistant.bru     agent + intents + capabilities + goals + maps + audit

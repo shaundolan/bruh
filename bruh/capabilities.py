@@ -10,21 +10,37 @@ import datetime
 import time
 
 
-def default_registry():
+def default_registry(store=None):
+    """Build the default capability registry.
+
+    Each call gets its own session memory: `remember`/`recall` are backed by
+    a dict created fresh for this registry, so a new interpreter can never
+    inherit the last task's remembered values.
+
+    Pass `store` explicitly to share memory between registries (for example,
+    a host that wants one interpreter's handoff notes visible to the next
+    one). The supplied dict keeps its identity — an empty store stays the
+    same object — so the caller always knows what it is looking at.
+
+    Ownership: a registry owns the store it was built with. Reusing one
+    registry across interpreters shares its memory and its audit-visible
+    capability state; that is deliberate sharing, not a leak.
+    """
     registry = {}
+    memory = store if store is not None else {}
 
     def remember(args, line):
         if len(args) != 2:
             raise _err("remember(key, value) takes 2 arguments", line)
         key, value = args
-        _memory_store[key if isinstance(key, str) else str(key)] = value
+        memory[key if isinstance(key, str) else str(key)] = value
         return "ok"
 
     def recall(args, line):
         if len(args) != 1:
             raise _err("recall(key) takes 1 argument", line)
         key = args[0]
-        return _memory_store.get(key if isinstance(key, str) else str(key), None)
+        return memory.get(key if isinstance(key, str) else str(key), None)
 
     def now(args, line):
         if args:
@@ -66,12 +82,20 @@ def default_registry():
     return registry
 
 
-# Session-scoped memory backing remember/recall.
-_memory_store = {}
-
-
 def reset_memory():
-    _memory_store.clear()
+    """Deprecated no-op, kept for backwards compatibility.
+
+    Memory used to live in one module-level store shared by every registry,
+    so tests cleared it between cases. Each `default_registry()` now owns
+    its own memory, which makes a global reset both unnecessary and wrong:
+    it cannot distinguish one session's values from another's.
+
+    Compatibility note for library users: replace `reset_memory()` in setUp
+    with a fresh registry per test, e.g.
+    `self.interp = Interpreter(default_registry())`. To clear memory
+    deliberately, create the registry with an explicit store and manage
+    that dict yourself.
+    """
 
 
 class _CapError(Exception):

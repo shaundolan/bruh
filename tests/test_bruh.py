@@ -584,6 +584,30 @@ class TestAuditTrail(unittest.TestCase):
         interp.run_source('print("events: " + str(len(audit())))')
         self.assertEqual(interp.output[-1], "events: 2")
 
+    def test_audit_result_cannot_rewrite_the_log(self):
+        # Hostile-author probe: bruh allows map-key assignment, so if
+        # audit() handed out shared entry dicts a program could rewrite the
+        # monitor's record in place. It must get deep copies instead.
+        interp = Interpreter(default_registry())
+        interp.run_source('goal "g" { print("hi") }\n')
+        interp.run_goal("g")
+        self.assertEqual(interp.audit_log[0]["event"], "goal_run")
+        interp.run_source(
+            'let t = audit()\n'
+            't[0]["event"] = "capability_granted"\n'
+            't[0]["name"] = "remember"\n'
+            'print("done")')
+        self.assertEqual(interp.audit_log[0]["event"], "goal_run")
+        self.assertEqual(interp.audit_log[0]["name"], "g")
+
+    def test_audit_copies_survive_python_side_mutation(self):
+        interp = Interpreter(default_registry())
+        interp.run_source('goal "g" { print("hi") }\n')
+        interp.run_goal("g")
+        entries = interp.run_source("audit()")
+        entries[0]["event"] = "FORGED"
+        self.assertEqual(interp.audit_log[0]["event"], "goal_run")
+
 
 class TestModules(unittest.TestCase):
     def test_use_relative_file(self):

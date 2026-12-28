@@ -8,6 +8,7 @@ Agentic features implemented here:
   - describe():       built-in returning a JSON self-description of the program
 """
 
+import copy
 import json
 import os
 
@@ -176,7 +177,11 @@ class Interpreter:
 
         def audit_fn(args, line):
             self._require_arity("audit", args, 0, 0, line)
-            return list(self.audit_log)   # a real bruh list of maps
+            # Deep copies, not a shallow list copy: bruh allows map-key and
+            # list-index assignment, so handing out shared entry dicts would
+            # let the logged subject rewrite the monitor's record in place
+            # (probed: t[0]["event"] = "..." mutated audit_log itself).
+            return copy.deepcopy(self.audit_log)   # a real bruh list of maps
 
         def _check_hof(name, args, line, min_args, max_args):
             self._require_arity(name, args, min_args, max_args, line)

@@ -4,6 +4,35 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## Queue 12: replays stop reporting false drift (2026-12-28)
+
+- Completed: queue 11's new `belief`/`assumption_belief` attempt fields
+  broke the flagship replay - the committed `examples/reconcile/
+  checkpoint.json` predates them, and `compare_attempts` diffs the
+  union of normalized keys, so `driver.py replay` exited 1 with
+  `['attempt 0: assumption_belief', 'attempt 0: belief']` against a
+  checkpoint that simply predates the fields. Fixed with an honest
+  tolerance: `compare_attempts(..., tolerate_legacy_additive=True)`
+  ignores declared additive fields only when the recorded side lacks
+  them; `legacy_tolerated_fields()` names them and replay prints a
+  note instead of hiding the absence. The strict default is unchanged
+  and value drift on any carried field still counts as drift.
+  Files: `bruh/checkpoints.py`, `examples/reconcile/driver.py`,
+  `tests/test_bruh.py` (commit e4b2bbb; roadmap opened in ee3ae5c).
+- Checks: `driver.py replay` exits 0 with `differences: none` plus
+  the tolerance note, store untouched; suites green at 312 OK
+  (291 test_bruh + 21 test_web) and conformance 24/24 (18 same,
+  6 divergent).
+- Assumption challenged: I expected the 289-test suite to have caught
+  this if replay were tested against the real checkpoint - it is not;
+  the checkpoint tests use fresh in-memory runs, so only the shipped
+  artifact exposed the gap. Lesson: a passing suite is not a passing
+  demo; the flagship commands need their own end-to-end check.
+- Unresolved: none. Next: the remaining honest trust-model rows
+  (OS-level isolation, taint tracking, statement-count budget with
+  callback interrupt, automatic intent matcher) - pick the smallest
+  single-cycle item.
+
 ## Queue 11: beliefs get a live path in the runner (2026-12-28)
 
 - **Completed (queue 11, items 1-2):** wired `bruh/beliefs.py` into

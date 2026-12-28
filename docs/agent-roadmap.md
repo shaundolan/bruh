@@ -251,15 +251,23 @@ so the flagship replay now reports `attempt 0: belief` and
 simply predates the fields - false divergence in the demo that exists
 to prove we never fake agreement.
 
-- [ ] Tolerate only honest absences: `compare_attempts` gains an
+- [x] Tolerate only honest absences: `compare_attempts` gains an
   opt-in `tolerate_legacy_additive` mode (default stays strict) that
   ignores a declared additive field only when the *recorded* side
   predates it; value drift on any known field still counts, and the
   driver reports tolerated fields explicitly instead of hiding them.
-- [ ] Regressions pin both directions: a legacy record missing the
+  Evidence: `legacy_tolerated_fields()` names the tolerated absences
+  and `driver.py replay` prints them in a note; the committed
+  checkpoint now replays with `differences: none` and exit 0
+  (commit e4b2bbb).
+- [x] Regressions pin both directions: a legacy record missing the
   additive fields compares clean under the opt-in while unknown or
   value-level drift is still reported, and the default comparison
-  keeps the old strict behavior.
+  keeps the old strict behavior. Evidence: 2 regressions - strict
+  default still reports `assumption_belief`/`belief` as differences,
+  the opt-in tolerates only absences and still flags value drift on a
+  carried `belief` field; suites green at 312 OK / 24-24
+  (commit e4b2bbb).
 
 **Exit**: `driver.py replay` against the committed pre-queue-11
 checkpoint exits 0 with the tolerated fields named in the output, and

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Legacy-checkpoint replay drift (queue 12): attempt records gained
+  `belief`/`assumption_belief` fields after the committed reconcile
+  checkpoint was written, so `driver.py replay` reported false drift.
+  `compare_attempts` now takes an opt-in `tolerate_legacy_additive`
+  flag that ignores declared additive fields only when the recorded
+  side predates them (`legacy_tolerated_fields` names them); the
+  default stays strict and value drift on carried fields is always
+  reported. Replay prints the tolerated fields explicitly.
 - Structured checker verdicts in experiments (queue 06b): a checker
   returning `{"verdict": False, ...}` was previously counted as a pass,
   because a nonempty dict is truthy in Python. Checker results now go

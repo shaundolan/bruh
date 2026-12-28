@@ -273,6 +273,25 @@ to prove we never fake agreement.
 checkpoint exits 0 with the tolerated fields named in the output, and
 no path can turn a real value drift into a silent pass.
 
+### 13 • The flagship demo needs its own regressions | honesty
+
+Queue 12 exposed the gap: 289 unit tests passed while the shipped
+`examples/reconcile` demo was broken, because no test ever ran the
+driver commands against the committed artifacts. A passing suite is
+not a passing demo.
+
+- [ ] End-to-end regressions run the read-only driver commands
+  (`replay`, `conflict`) in-process against the committed
+  `checkpoint.json` and fixtures, asserting exit status and the
+  honesty lines the demo prints (tolerated fields, `writes: none`),
+  without touching `receipts.db` or rewriting any committed artifact.
+- [ ] The state files are proven untouched: the regressions fingerprint
+  `checkpoint.json` and `receipts.db` before and after and fail if
+  either changed.
+
+**Exit**: a future change to the attempt-record schema or the driver
+fails the test suite, not just the demo.
+
 ## How to decide whether bruh is earning its place
 
 Run the same invoice and calculator tasks with three approaches. Use a small standard-library Python implementation, v0.3 with an external coordinator, and the experimental bruh runner. Hold the model, task prompt, input fixtures, checker, permissions, budget and interruption point constant. Give each agent only the artifacts produced by its approach. Count the coordinator and manifest as part of the implementation.

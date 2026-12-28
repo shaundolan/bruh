@@ -104,10 +104,10 @@ In this sketch, require is a hard input check. An assumption is a testable predi
 
 ### 03 • Inspect before running | first feature
 
-- [ ] Add bruh/analysis.py over the existing tuple AST. Expose inspect_source(source) through bruh/__init__.py, a CLI inspect command and JSON cmd inspect. Leave describe as a live snapshot. Start with file and line locations using existing nodes.
-- [ ] Report agent names, intents, functions, goals, declared capabilities, imported paths, top-level actions, candidate calls and unresolved references. Distinguish declarations under conditional or dynamic control. Traverse arguments, fallback bodies, callbacks and goal bodies. Mark unknown call targets as unknown. Do not infer purity from a missing declaration.
-- [ ] Default to listing use paths without opening them. Offer explicit host-supplied module resolution for a second pass. Track module origin and active import stack. Report cycles with the path chain. Preserve current repeated-import behavior for acyclic execution.
-- [ ] On examples/assistant.bru expect four goals, three capability declarations, helpers.bru, top-level print and zero runtime output. Test with a registry spy and module loader that fail if called. Inspect malformed source and verify a diagnostic without changing current interpreter state.
+- [x] Add bruh/analysis.py over the existing tuple AST. Expose inspect_source(source) through bruh/__init__.py, a CLI inspect command and JSON cmd inspect. Leave describe as a live snapshot. Start with file and line locations using existing nodes.
+- [x] Report agent names, intents, functions, goals, declared capabilities, imported paths, top-level actions, candidate calls and unresolved references. Distinguish declarations under conditional or dynamic control. Traverse arguments, fallback bodies, callbacks and goal bodies. Mark unknown call targets as unknown. Do not infer purity from a missing declaration.
+- [x] Default to listing use paths without opening them. Offer explicit host-supplied module resolution for a second pass. Track module origin and active import stack. Report cycles with the path chain. Preserve current repeated-import behavior for acyclic execution.
+- [x] On examples/assistant.bru expect four goals, three capability declarations, helpers.bru, top-level print and zero runtime output. Test with a registry spy and module loader that fail if called. Inspect malformed source and verify a diagnostic without changing current interpreter state.
 
 **Exit**: a fresh agent can find compute and its dependency on sum before any source executes. Golden fixtures distinguish declared, potentially used and actually observed capabilities.
 

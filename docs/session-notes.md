@@ -4,6 +4,50 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## Item 03 - Inspect before running (2026-12-28)
+
+- **Completed:** queue item 03. New `bruh/analysis.py` with
+  `inspect_source(source, base_dir=None, resolve_modules=False, resolver=None)`
+  walking the tuple AST: agents, intents, functions, goals, declared
+  capabilities, imported paths (listed, never opened by default), top-level
+  actions, call targets (builtin / capability / function / imported / unknown),
+  unresolved references and conditionally-guarded declarations, all with line
+  numbers. An explicit host-supplied resolver enables a second pass that
+  analyses modules (fresh sub-analyzers, flat traversal), tracks origin and
+  the active import chain, reports cycles with their path chains and
+  reclassifies unknown calls as imported. Exported from `bruh/__init__.py`,
+  available as `python -m bruh.repl inspect file.bru` and as the agent
+  protocol `inspect` command (executes nothing, leaves interpreter state
+  untouched). `describe()` remains the live snapshot.
+- **Files changed:** bruh/analysis.py (new); bruh/__init__.py; bruh/repl.py;
+  tests/test_bruh.py (new `TestSourceInspection`, 9 tests); README.md;
+  CHANGELOG.md; docs/agent-roadmap.md; docs/session-notes.md.
+- **Checks and results:** `python -W default tests\test_bruh.py` -> 117 tests
+  OK, zero warnings; `python -m unittest discover -s tests -p "test_*.py"` ->
+  OK; protocol probe 1 -> two errors then "null"/"42", exit 0; probe 2 ->
+  three oks ending "null"; new probe 3 -> `inspect` over the protocol returns
+  the inventory and a following `audit` is `[]` (nothing ran);
+  `python -m bruh.repl inspect examples\assistant.bru` -> golden JSON (4
+  goals, capabilities remember/recall/sum at lines 20-22, helpers.bru at line
+  10, 4 top-level prints, sum call at line 26 target "capability");
+  `python -m bruh.repl run examples\assistant.bru --goal compute` -> 150 +
+  "goal 'compute' completed"; `python selfhost\run.py selfhost\demo.bru` ->
+  fib(10) = 55. Test-only: exploding registry spy + exploding resolver prove
+  zero capability calls, empty audit log and empty output during inspection;
+  malformed source raises ParseError with a line; a.bru<->b.bru cycle yields
+  path chain [b, a, b].
+- **Assumption challenged:** "inspection needs execution to know what a
+  program declares" - false; a source-only pass distinguishes declared,
+  potentially used and actually observed capabilities before a single line
+  runs.
+- **Unresolved issue:** without a host resolver the second pass never runs, so
+  calls into imported files stay "unknown"/unresolved until the host supplies
+  module resolution; protocol-mode inspect reports origin "." because the
+  agent interpreter has no file origin yet.
+- **Smallest next runnable experiment:** item 04 - a structured goal runner
+  beside `run_goal`: run a goal returning 42, assert a typed number result,
+  reproducible budget accounting and exactly one matching start/end event.
+
 ## Item 02 — Make a fresh session mean fresh (2026-12-28)
 
 - **Completed:** queue item 02. `default_registry(store=None)` closes over its

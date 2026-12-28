@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Source-only inspection before anything runs (queue item 03):
+  `bruh.analysis.inspect_source(source)` - exported from `bruh/__init__.py` -
+  walks the tuple AST and reports agents, intents, functions, goals, declared
+  capabilities, imported paths, top-level actions, candidate call targets and
+  unresolved references, with file/line locations. `use` paths are listed,
+  never opened, unless a host supplies an explicit module resolver for a
+  second pass; that pass tracks module origin and reports import cycles with
+  their path chains. Also available as `python -m bruh.repl inspect file.bru`
+  (JSON inventory on stdout) and as the agent protocol `inspect` command,
+  which executes nothing and leaves interpreter state untouched.
 - `bruh.repl.REGISTRY_FACTORY`: a host-provided factory for session
   registries. Both the CLI startup and the agent protocol's `new` command
   build interpreters through it, so a host can swap in a registry that

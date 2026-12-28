@@ -3,6 +3,7 @@
 Modes:
   python -m bruh.repl                  interactive REPL
   python -m bruh.repl run file.bru     run a file (optional --goal NAME)
+  python -m bruh.repl inspect file.bru  source-only inventory (runs nothing)
   python -m bruh.repl agent            JSON-lines protocol for LLM orchestrators
 """
 
@@ -12,6 +13,7 @@ import json
 import os
 import sys
 
+from .analysis import inspect_source
 from .capabilities import default_registry
 from .interpreter import BruhError, Interpreter, stringify
 from .parser import ParseError
@@ -58,9 +60,34 @@ def main(argv=None):
         return run_file(argv[1], argv[2:], interp)
     if argv and argv[0] == "agent":
         return agent_mode(interp)
+    if argv and argv[0] == "inspect" and len(argv) >= 2:
+        return inspect_file(argv[1])
 
     print(BANNER)
     return repl(interp)
+
+
+def inspect_file(path):
+    """`python -m bruh.repl inspect file.bru`: source-only JSON inventory.
+
+    Parses the program and reports what it declares and would touch,
+    without executing a single statement. Import paths are listed as
+    written, never opened.
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            source = handle.read()
+    except OSError as exc:
+        print(f"cannot read {path}: {exc}", file=sys.stderr)
+        return 1
+    base_dir = os.path.dirname(os.path.abspath(path))
+    try:
+        report = inspect_source(source, base_dir=base_dir)
+    except ParseError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(report, indent=2))
+    return 0
 
 
 def run_file(path, extra, interp):
@@ -145,11 +172,12 @@ def agent_mode(interp):
       {"cmd": "goal",  "name": "..."}          -> execute a declared goal
       {"cmd": "audit"}                         -> the audit trail
       {"cmd": "new"}                           -> fresh interpreter (clean capabilities)
+      {"cmd": "inspect", "source": "..."}      -> source-only inventory (runs nothing)
     Responses: {"ok": true, ...} or {"ok": false, "error": "..."}.
 
-    Since the reply-dropping fix, 'eval'/'run' require a string 'source' and
-    'goal' requires a string 'name'; a request missing them is answered with
-    an error instead of running an empty program.
+    Since the reply-dropping fix, 'eval'/'run'/'inspect' require a string
+    'source' and 'goal' requires a string 'name'; a request missing them is
+    answered with an error instead of running an empty program.
     """
     while True:
         try:
@@ -185,7 +213,7 @@ def _agent_request(line, interp):
                  "error": "request must be a JSON object with a string 'cmd' field"},
                 None)
     cmd = req["cmd"]
-    if cmd in ("eval", "run") and not isinstance(req.get("source"), str):
+    if cmd in ("eval", "run", "inspect") and not isinstance(req.get("source"), str):
         return {"ok": False, "error": f"'{cmd}' requires a string 'source'"}, None
     if cmd == "goal" and not isinstance(req.get("name"), str):
         return {"ok": False, "error": "'goal' requires a string 'name'"}, None
@@ -226,6 +254,10 @@ def _agent_dispatch(cmd, req, interp):
         return {"result": interp.describe()}, None
     if cmd == "audit":
         return {"result": interp.audit_log}, None
+    if cmd == "inspect":
+        # Source-only: never executes, never touches capabilities or imports.
+        base_dir = getattr(interp, "base_dir", None)
+        return {"result": inspect_source(req["source"], base_dir=base_dir)}, None
     if cmd in ("eval", "run"):
         value = interp.run_source(req["source"])
         payload = {"output": interp.output[offset:]}

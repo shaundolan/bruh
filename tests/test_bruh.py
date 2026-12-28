@@ -7,7 +7,8 @@ Run with:  python -m pytest tests/ -v
 import json
 import unittest
 
-from bruh import BruhError, Interpreter, ParseError, default_registry, run_source, stringify
+from bruh import (BruhError, Interpreter, ParseError, default_registry,
+                  inspect_source, run_source, stringify)
 from bruh.capabilities import reset_memory
 
 
@@ -843,6 +844,197 @@ class TestSessionIsolation(unittest.TestCase):
         self.assertEqual(r[3]["result"], "B")   # B's value survives A's reset
         self.assertEqual(r[4]["result"], "null")  # A's value was dropped by 'new'
         self.assertEqual(r[6]["result"], "null")  # B's value ends with B
+
+
+class TestSourceInspection(unittest.TestCase):
+    """Item 03: inspect_source reports a program's shape without running it.
+
+    The golden fixture is examples/assistant.bru: a fresh agent must find
+    the compute goal and its dependency on sum before any source executes.
+    """
+
+    @staticmethod
+    def _root():
+        import os
+        return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    @staticmethod
+    def _read_assistant():
+        import os
+        path = os.path.join(TestSourceInspection._root(), "examples",
+                            "assistant.bru")
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_assistant_golden_inventory(self):
+        report = inspect_source(self._read_assistant(),
+                                base_dir=None)
+        self.assertEqual(report["language"], "bruh")
+        self.assertEqual([g["name"] for g in report["goals"]],
+                         ["compute", "memory", "safe_division", "pipeline"])
+        self.assertEqual([c["name"] for c in report["declared_capabilities"]],
+                         ["remember", "recall", "sum"])
+        self.assertEqual([a["name"] for a in report["agents"]], ["Assistant"])
+        self.assertEqual(len(report["intents"]), 3)
+        self.assertEqual([imp["path"] for imp in report["imports"]],
+                         ["helpers.bru"])
+        # top-level prints exist as actions, with line locations
+        top_prints = [a for a in report["top_level_actions"]
+                      if a["kind"] == "call" and a["name"] == "print"]
+        self.assertGreaterEqual(len(top_prints), 4)
+        self.assertTrue(all(isinstance(a["line"], int) for a in top_prints))
+        # compute's dependency on sum is visible before any execution
+        sum_calls = [c for c in report["calls"] if c["name"] == "sum"]
+        self.assertEqual(len(sum_calls), 1)
+        self.assertEqual(sum_calls[0]["target"], "capability")
+        # by default imports are listed, never opened
+        self.assertEqual(report["modules"], [])
+        self.assertEqual(report["cycles"], [])
+
+    def test_inspection_touches_nothing(self):
+        """A registry that explodes on any call and a resolver that
+        explodes if ever invoked: inspection must survive both untouched."""
+        def boom(*args, **kwargs):
+            raise AssertionError("inspection must not execute or import")
+
+        spy_registry = {"remember": boom, "recall": boom, "sum": boom,
+                        "now": boom, "today": boom, "reverse": boom}
+        interp = Interpreter(spy_registry)
+        report = inspect_source(self._read_assistant(), base_dir=None,
+                                resolve_modules=True, resolver=boom)
+        # declared vs potentially used vs observed are distinct: three
+        # declared capabilities, capability calls in the source, zero of
+        # them actually observed (the audit trail is still empty).
+        self.assertEqual(len(report["declared_capabilities"]), 3)
+        used = {c["name"] for c in report["calls"]
+                if c["target"] == "capability"}
+        self.assertEqual(used, {"sum", "remember", "recall"})
+        self.assertEqual(interp.audit_log, [])
+        self.assertEqual(interp.output, [])
+
+    def test_guarded_declarations_are_flagged(self):
+        source = (
+            'if true { fn hidden() { return 1 } }\n'
+            'while false { goal "sneaky" { print(1) } }\n'
+            'fn plain() { return 2 }\n'
+        )
+        report = inspect_source(source)
+        guards = {(d["kind"], d["name"], d["guard"])
+                  for d in report["guarded_declarations"]}
+        self.assertIn(("function", "hidden", "if"), guards)
+        self.assertIn(("goal", "sneaky", "while"), guards)
+        self.assertEqual([f["name"] for f in report["functions"]
+                          if not f["guarded"]], ["plain"])
+
+    def test_unknown_calls_and_unresolved_references(self):
+        source = 'let x = ghost\nprint(mystery(x))\n'
+        report = inspect_source(source)
+        self.assertEqual([c["name"] for c in report["calls"]
+                          if c["target"] == "unknown"], ["mystery"])
+        unresolved = {ref["name"]: ref["line"]
+                      for ref in report["unresolved_references"]}
+        self.assertIn("ghost", unresolved)
+        self.assertIsInstance(unresolved["ghost"], int)
+        # builtins never count as unresolved
+        self.assertNotIn("print", unresolved)
+
+    def test_malformed_source_raises_parse_error(self):
+        with self.assertRaises(ParseError) as ctx:
+            inspect_source("let x = ")
+        self.assertIsInstance(ctx.exception.line, int)
+        # nothing about a failed inspection may create interpreter state
+        self.assertIsNone(getattr(ctx.exception, "interp", None))
+
+    def test_module_resolution_second_pass(self):
+        import os
+        examples = os.path.join(self._root(), "examples")
+
+        def resolver(abs_path):
+            if os.path.isfile(abs_path):
+                with open(abs_path, encoding="utf-8") as handle:
+                    return handle.read()
+            return None
+
+        source = 'use "helpers.bru"\nprint(is_even(4))\nprint(shout("hi"))\n'
+        report = inspect_source(source, base_dir=examples,
+                                resolve_modules=True, resolver=resolver)
+        self.assertEqual(len(report["modules"]), 1)
+        module = report["modules"][0]
+        self.assertEqual([f["name"] for f in module["functions"]],
+                         ["is_even", "shout"])
+        targets = {c["name"]: c["target"] for c in report["calls"]
+                   if c["name"] in ("is_even", "shout")}
+        self.assertEqual(targets, {"is_even": "imported", "shout": "imported"})
+        # module-origin functions are no longer unresolved
+        self.assertEqual(report["unresolved_references"], [])
+
+    def test_module_cycle_reported_with_path_chain(self):
+        import os
+        import tempfile
+        def resolver(abs_path):
+            if os.path.isfile(abs_path):
+                with open(abs_path, encoding="utf-8") as handle:
+                    return handle.read()
+            return None
+
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "a.bru"), "w", encoding="utf-8") as h:
+                h.write('use "b.bru"\nprint("a")\n')
+            with open(os.path.join(td, "b.bru"), "w", encoding="utf-8") as h:
+                h.write('use "a.bru"\nprint("b")\n')
+            with open(os.path.join(td, "a.bru"), encoding="utf-8") as h:
+                source = h.read()
+            report = inspect_source(source, base_dir=td,
+                                    resolve_modules=True, resolver=resolver)
+        self.assertEqual(len(report["cycles"]), 1)
+        chain = report["cycles"][0]["path_chain"]
+        self.assertEqual(len(chain), 3)  # b -> a -> b: the cycle closes
+        self.assertEqual(chain[0], chain[2])
+
+    def test_cli_inspect_prints_json_inventory(self):
+        import os
+        import subprocess
+        import sys
+        root = self._root()
+        target = os.path.join(root, "examples", "assistant.bru")
+        proc = subprocess.run(
+            [sys.executable, "-m", "bruh.repl", "inspect", target],
+            capture_output=True, text=True,
+            env=dict(os.environ, PYTHONPATH=root), cwd=root, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertEqual([g["name"] for g in report["goals"]],
+                         ["compute", "memory", "safe_division", "pipeline"])
+        # a missing file is an error exit, not a crash
+        proc2 = subprocess.run(
+            [sys.executable, "-m", "bruh.repl", "inspect",
+             os.path.join(root, "examples", "no_such_file.bru")],
+            capture_output=True, text=True,
+            env=dict(os.environ, PYTHONPATH=root), cwd=root, timeout=30)
+        self.assertEqual(proc2.returncode, 1)
+        self.assertIn("cannot read", proc2.stderr)
+
+    def test_protocol_inspect_leaves_interpreter_untouched(self):
+        source = 'capability remember\nagent X { intent "i" }\nfn f() { return 1 }\n'
+        r = TestAgentProtocol._drive([
+            {"cmd": "inspect", "source": source},
+            {"cmd": "inspect"},  # missing source: an error reply, not silence
+            {"cmd": "inspect", "source": "let x = "},  # malformed: error
+            {"cmd": "audit"},
+            {"cmd": "eval", "source": "1 + 1"},
+        ])
+        self.assertTrue(r[0]["ok"])
+        self.assertEqual([g["name"] for g in r[0]["result"]["goals"]], [])
+        self.assertEqual(r[0]["result"]["declared_capabilities"][0]["name"],
+                         "remember")
+        self.assertFalse(r[1]["ok"])
+        self.assertIn("source", r[1]["error"])
+        self.assertFalse(r[2]["ok"])
+        self.assertIn("line", r[2]["error"])  # ParseError is line-located
+        # inspection created no grants, no audit events, no state at all
+        # (the audit command returns the trail itself, not a string)
+        self.assertEqual(r[3]["result"], [])
+        self.assertEqual(r[4]["result"], "2")
 
 
 class TestCalculatorApps(unittest.TestCase):

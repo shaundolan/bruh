@@ -10,7 +10,7 @@ and a JSON protocol for machine orchestration.
 
 Everything here actually runs: lexer, recursive-descent parser, tree-walking
 interpreter, capability registry, REPL, agent protocol server, a self-hosted
-interpreter written in bruh, and a 108-test suite. No placeholders.
+interpreter written in bruh, and a 117-test suite. No placeholders.
 
 ```
 bruh> let x = 6
@@ -193,6 +193,7 @@ is captured and returned in the response — it never pollutes the wire.
 {"cmd": "audit"}                                          -> {"ok": true, "result": [ ...audit events... ]}
 {"cmd": "describe"}                                       -> {"ok": true, "result": { ...self-description... }}
 {"cmd": "new"}                                            -> {"ok": true, "result": "fresh interpreter"}
+{"cmd": "inspect", "source": "..."}                      -> {"ok": true, "result": { ...source-only inventory... }}
 ```
 
 `eval` and `run` require a string `source` field; `goal` requires a string
@@ -200,6 +201,8 @@ is captured and returned in the response — it never pollutes the wire.
 nothing - the agent never has to guess whether partial input ran.
 
 `new` means fresh in every sense: the replacement interpreter has its own remember/recall memory, no globals, no capability grants and an empty audit trail, so a session can never inherit the previous task state.
+
+`inspect` is the exception to everything above: it reports a source-only inventory - agents, intents, functions, goals, declared capabilities, imported paths (listed, never opened), call targets and unresolved references - and it executes nothing, grants nothing and touches no state.
 
 Errors come back as `{"ok": false, "error": "..."}`. Every capability grant,
 call, denial, and goal run appends to the audit trail, so an orchestrating
@@ -276,6 +279,9 @@ python -m bruh.repl run examples\assistant.bru --goal compute
 REM interactive REPL (multi-line input; .help .goals .quit)
 python -m bruh.repl
 
+REM source-only inventory of a file: what it declares, before anything runs
+python -m bruh.repl inspect examples\assistant.bru
+
 REM the agent protocol (JSON in, JSON out; one command per line)
 python -m bruh.repl agent
 
@@ -304,7 +310,7 @@ bruh/
   capabilities.py   default offline-safe capability registry
   repl.py           CLI: run files / goals, interactive REPL, agent protocol
 tests/
-  test_bruh.py      108 tests: lexer, parser, semantics, agentic features, protocol,
+  test_bruh.py      117 tests: lexer, parser, semantics, agentic features, protocol,
                     calculator apps, thick client, web bridge, self-hosting
 examples/
   assistant.bru     agent + intents + capabilities + goals + maps + audit

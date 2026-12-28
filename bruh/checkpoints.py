@@ -133,9 +133,17 @@ def make_checkpoint(run_id, source, fixture, manifest, report,
                      if cand.get("name") not in tried]
     used = report.get("cost", {}).get("attempts_used", len(attempts))
     outcome = report.get("outcome", "exhausted")
+    problem = report.get("problem")
     pending = {"verified": "commit",
                "unresolved": "ask_human",
                "invalid_input": "restart"}.get(outcome, "continue")
+    # A spent run is terminal, not silently resumable: no allowance and no
+    # verified result means a human must decide the next move.
+    if pending == "continue" and max(0, limit - used) == 0:
+        pending = "ask_human"
+        problem = problem or (
+            "every attempt is spent and no candidate verified; a human "
+            "must decide the next move")
 
     return {
         "schema": CHECKPOINT_VERSION,
@@ -148,7 +156,7 @@ def make_checkpoint(run_id, source, fixture, manifest, report,
         "outcome": outcome,
         "verified": bool(report.get("verified")),
         "value": report.get("value"),
-        "problem": report.get("problem"),
+        "problem": problem,
         "pending_action": pending,
         "attempts": [normalize_attempt(rec) for rec in attempts],
         "effect_proposal": (_copy(report["effect_proposal"])
@@ -232,6 +240,24 @@ def validate_checkpoint(checkpoint, source=None, fixture=None,
             reasons.append("attempt count does not match budget "
                            "attempts_used")
 
+    # The manifest governs the attempt allowance: a budget that claims more
+    # attempts than the manifest allows is tampering or an authoring bug,
+    # never a wider allowance.
+    manifest = checkpoint["manifest"]
+    if isinstance(manifest, dict) and isinstance(budget, dict):
+        candidates = manifest.get("candidates")
+        expected = manifest.get(
+            "attempt_limit",
+            len(candidates) if isinstance(candidates, list) else None)
+        claimed = budget.get("attempt_limit")
+        if isinstance(expected, int) and not isinstance(expected, bool) and \
+                isinstance(claimed, int) and not isinstance(claimed, bool) and \
+                claimed != expected:
+            reasons.append(
+                f"checkpoint allowance disagrees with the manifest: budget "
+                f"records attempt_limit {claimed} but the manifest allows "
+                f"{expected}; the manifest governs")
+
     if checkpoint.get("pending_action") not in _PENDING_ACTIONS:
         reasons.append(f"unknown pending action "
                        f"{checkpoint.get('pending_action')!r}")
@@ -252,20 +278,27 @@ def _outcome_from(attempts, verified, default="exhausted"):
 
 def resume_experiment(checkpoint, source, fixture, checker,
                       max_budget=10000, registry=None, input_validator=None,
-                      checker_version=1, policy_version=1):
+                      conflict_check=None, checker_version=1,
+                      policy_version=1):
     """Continue a recorded experiment in a fresh process.
 
     The checkpoint is treated as a claim: its schema, the program and
     fixture revisions and the checker/policy versions must all validate
-    against the current trusted inputs before anything runs. Already-tried
-    candidates are skipped (no replayed rejected work), only the remaining
-    allowance is spent, and a recorded verified result is re-run through the
-    current checker before it may commit. Returns a dict with 'ok',
-    'reasons', 'restart' and 'report'; a stale or inconsistent checkpoint
-    gets reasons plus the restart path and never a report.
+    against the current trusted inputs before anything runs, and the host
+    input contract (validator and conflict question) is screened against
+    the CURRENT fixture on both the continue and commit-recheck paths -
+    invalid input or ambiguity ends resume with a precise reason, zero new
+    candidates and no proposed effect. Already-tried candidates are skipped
+    (no replayed rejected work), the allowance is bound to the manifest,
+    and a recorded verified result is re-run through the current checker
+    before it may commit; recheck events are recorded as verification,
+    never as new strategy attempts. Returns a dict with 'ok', 'reasons',
+    'restart' and 'report'; a stale or inconsistent checkpoint gets reasons
+    plus the restart path and never a report.
     """
     from .experiments import (_run_candidate, ExperimentError,
-                              _validate_manifest, candidate_order)
+                              _screen_inputs, _validate_manifest,
+                              candidate_order)
 
     reasons = validate_checkpoint(checkpoint, source=source, fixture=fixture,
                                   checker_version=checker_version,
@@ -285,6 +318,8 @@ def resume_experiment(checkpoint, source, fixture, checker,
         raise ExperimentError("checker must be a host callable")
     if input_validator is not None and not callable(input_validator):
         raise ExperimentError("input_validator must be a callable or None")
+    if conflict_check is not None and not callable(conflict_check):
+        raise ExperimentError("conflict_check must be a callable or None")
 
     pending = checkpoint.get("pending_action")
     if pending in ("ask_human", "restart"):
@@ -295,6 +330,16 @@ def resume_experiment(checkpoint, source, fixture, checker,
                 "restart": "resolve the open question, then rerun the "
                            "experiment from the beginning",
                 "report": None}
+
+    # Re-screen the CURRENT trusted inputs against the same contract
+    # run_experiment enforces (shared helper): invalid input or ambiguity
+    # ends resume before any candidate runs, on both paths below.
+    problem, kind = _screen_inputs(fixture, input_validator, conflict_check)
+    if problem:
+        return {"ok": False,
+                "reasons": [f"current input fails the host input contract "
+                            f"({kind}): {problem}"],
+                "restart": _RESTART_PATH, "report": None}
 
     by_name = {cand["name"]: cand for cand in candidates}
     tried = [rec["candidate"] for rec in checkpoint["attempts"]]
@@ -307,6 +352,7 @@ def resume_experiment(checkpoint, source, fixture, checker,
         "value_type": None,
         "problem": None,
         "attempts": attempts,
+        "verification": [],
         "effect_proposal": (_copy(checkpoint["effect_proposal"])
                             if checkpoint.get("effect_proposal") else None),
         "cost": {"attempts_used": budget["attempts_used"],
@@ -329,7 +375,10 @@ def resume_experiment(checkpoint, source, fixture, checker,
         name = verified_names[-1]
         rec = _run_candidate(source, by_name[name], fixture, checker,
                              max_budget, None, registry)
-        report["attempts"].append(rec)
+        # A recheck is verification work, not a new strategy attempt: it
+        # gets its own record so attempt counts stay honest and the
+        # report can be checkpointed again.
+        report["verification"] = [rec]
         cost = rec["evidence"]["cost"]
         if cost:
             report["cost"]["budget_used_total"] += cost["used"]
@@ -345,10 +394,13 @@ def resume_experiment(checkpoint, source, fixture, checker,
                        "rechecked": True})
         return {"ok": True, "reasons": [], "restart": None, "report": report}
 
-    # Continue: try untried candidates within the remaining allowance.
+    # Continue: try untried candidates within the remaining allowance,
+    # bound by BOTH the recorded budget and the manifest's attempt limit.
+    allowance = min(budget["attempts_remaining"],
+                    max(0, limit - len(checkpoint["attempts"])))
     spent = 0
     for _, cand in candidate_order(candidates):
-        if spent >= budget["attempts_remaining"]:
+        if spent >= allowance:
             break
         if cand["name"] in tried:
             continue
@@ -371,5 +423,7 @@ def resume_experiment(checkpoint, source, fixture, checker,
             report["attempts"], False,
             default=checkpoint["outcome"] if checkpoint["outcome"] !=
             "verified" else "exhausted")
-    report["rechecked"] = True
+    # "rechecked" means a checker actually ran on this resume, not merely
+    # that resume finished.
+    report["rechecked"] = spent > 0
     return {"ok": True, "reasons": [], "restart": None, "report": report}

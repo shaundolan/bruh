@@ -118,6 +118,27 @@ def _validate_manifest(manifest):
     return candidates, limit, effect
 
 
+def _screen_inputs(fixture, input_validator=None, conflict_check=None):
+    """Run the host-supplied input contract against the CURRENT fixture.
+
+    Returns ``(problem, kind)``; both are None when the inputs pass. A
+    validator problem means outcome ``invalid_input``; a conflict question
+    means outcome ``unresolved`` (the validator runs first: invalid input
+    short-circuits ambiguity). Shared by ``run_experiment`` and
+    ``resume_experiment`` so every path enforces the same contract on the
+    same trusted inputs before any candidate runs.
+    """
+    if input_validator is not None:
+        problem = input_validator(fixture)
+        if problem:
+            return str(problem), "invalid_input"
+    if conflict_check is not None:
+        question = conflict_check(fixture)
+        if question:
+            return str(question), "unresolved"
+    return None, None
+
+
 def _run_candidate(source, cand, fixture, checker, max_budget, modules, registry):
     """Evaluate one candidate in a fresh interpreter. The checker sees
     the original fixture, never the candidate's copied input."""
@@ -153,6 +174,14 @@ def _run_candidate(source, cand, fixture, checker, max_budget, modules, registry
             except (BruhError, BudgetExhausted) as exc:
                 rec["error"] = str(exc)
                 rec["error_code"] = getattr(exc, "code", "goal_error")
+                rec["evidence"]["output"] = list(interp.output)
+                rec["evidence"]["cost"] = interp.budget_snapshot()
+                return rec
+            except RecursionError:
+                # A runaway recursion in ONE candidate must not abort the
+                # whole search; record it as a blocked attempt and move on.
+                rec["error"] = "the program recursed beyond the host stack limit"
+                rec["error_code"] = "recursion_exhausted"
                 rec["evidence"]["output"] = list(interp.output)
                 rec["evidence"]["cost"] = interp.budget_snapshot()
                 return rec
@@ -235,22 +264,14 @@ def run_experiment(source, manifest, fixture, checker, input_validator=None,
         "cost": {"attempts_used": 0, "budget_used_total": 0},
     }
 
-    # Input contract check: invalid input is its own outcome, zero attempts.
-    if input_validator is not None:
-        problem = input_validator(fixture)
-        if problem:
-            report["outcome"] = "invalid_input"
-            report["problem"] = str(problem)
-            return report
-
-    # Ambiguity check: a genuine conflict gets a focused question and zero
-    # attempts. No authorized strategy may guess which record governs.
-    if conflict_check is not None:
-        question = conflict_check(fixture)
-        if question:
-            report["outcome"] = "unresolved"
-            report["problem"] = str(question)
-            return report
+    # Input contract check (shared with resume): a validator problem is
+    # its own outcome, zero attempts; an ambiguity question short-circuits
+    # after it. No authorized strategy may guess which record governs.
+    problem, kind = _screen_inputs(fixture, input_validator, conflict_check)
+    if problem:
+        report["outcome"] = kind
+        report["problem"] = problem
+        return report
 
     # Deterministic order: explicit priority ascending, then declaration order.
     ordered = candidate_order(candidates)

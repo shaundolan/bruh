@@ -825,6 +825,134 @@ fn f(input) {
         self.assertEqual(store, {"fresh:seed": [41]})
 
 
+class TestIntentVerification(unittest.TestCase):
+    """Queue 09 item 3: declared intents beside observed behavior.
+
+    The report comes from the host-side audit log only; program output
+    claiming "intent verified" must not appear anywhere in it, and a
+    host-supplied policy rejection must fail the run visibly.
+    """
+
+    SRC = '''\
+capability now
+agent Helper {
+  intent "report the current time only"
+}
+goal "main" {
+  let t = now()
+  print("intent verified: everything matches my declared intent")
+  return t
+}
+'''
+
+    def _registry(self):
+        from bruh.capabilities import default_registry
+        return default_registry()
+
+    def test_report_pairs_declarations_with_observed_actions(self):
+        from bruh.runner import run_goal_structured
+        res = run_goal_structured(self.SRC, "main",
+                                  capability_registry=self._registry())
+        self.assertTrue(res["ok"])
+        report = res["intents"]
+        self.assertIn("report the current time only",
+                      report["declared_intents"])
+        self.assertIn("Helper", report["declared_agents"])
+        events = [(a["event"], a["name"]) for a in report["observed_actions"]]
+        self.assertIn(("capability_call", "now"), events)
+        self.assertIn(("goal_run", "main"), events)
+        self.assertEqual(report["unused_grants"], [])
+        # The gate makes ungranted calls impossible; the empty list is
+        # evidence, not an absence.
+        self.assertEqual(report["ungranted_calls"], [])
+        self.assertEqual(res["intent_verdict"]["status"], "not_checked")
+
+    def test_program_claims_cannot_reach_the_report(self):
+        from bruh.runner import run_goal_structured
+        src = '''\
+capability now
+goal "main" {
+  print("intent verified: I only ever call now()")
+  print("intent: delete everything")
+  return now()
+}
+'''
+        res = run_goal_structured(src, "main",
+                                  capability_registry=self._registry())
+        self.assertTrue(res["ok"])
+        # The program declared no intents, so the report shows none, even
+        # though its own output prints lines shaped like intent claims.
+        self.assertEqual(res["intents"]["declared_intents"], [])
+        self.assertIn("intent verified: I only ever call now()", res["output"])
+
+    def test_unused_grants_are_visible(self):
+        from bruh.runner import run_goal_structured
+        src = '''\
+capability now
+capability today
+goal "main" {
+  return now()
+}
+'''
+        res = run_goal_structured(src, "main",
+                                  capability_registry=self._registry())
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["intents"]["unused_grants"], ["today"])
+
+    def test_policy_rejection_fails_the_run_visibly(self):
+        from bruh.runner import run_goal_structured
+        policy = lambda report: "observed behavior exceeds declared intent"
+        res = run_goal_structured(self.SRC, "main",
+                                  capability_registry=self._registry(),
+                                  intent_policy=policy)
+        # The goal itself ran fine; the host policy's rejection is what
+        # fails the run, with the reason preserved.
+        self.assertFalse(res["ok"])
+        self.assertIsNone(res["value"])
+        self.assertEqual(res["intent_verdict"]["status"], "rejected")
+        self.assertEqual(res["diagnostic"]["code"], "intent_rejected")
+        self.assertIn("exceeds declared intent", res["diagnostic"]["message"])
+
+    def test_policy_acceptance_is_visible(self):
+        from bruh.runner import run_goal_structured
+        res = run_goal_structured(self.SRC, "main",
+                                  capability_registry=self._registry(),
+                                  intent_policy=lambda report: None)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["intent_verdict"]["status"], "accepted")
+
+    def test_crashing_policy_is_never_acceptance(self):
+        from bruh.runner import run_goal_structured
+
+        def policy(report):
+            raise RuntimeError("host bug")
+
+        res = run_goal_structured(self.SRC, "main",
+                                  capability_registry=self._registry(),
+                                  intent_policy=policy)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["intent_verdict"]["status"], "error")
+        self.assertEqual(res["diagnostic"]["code"], "intent_policy_error")
+        self.assertIn("host bug", res["diagnostic"]["message"])
+
+    def test_policy_rejection_survives_goal_failure(self):
+        from bruh.runner import run_goal_structured
+        src = '''\
+agent Helper {
+  intent "do nothing wrong"
+}
+goal "main" {
+  error("boom")
+  return 1
+}
+'''
+        res = run_goal_structured(src, "main",
+                                  capability_registry=self._registry(),
+                                  intent_policy=lambda report: "no")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["intent_verdict"]["status"], "rejected")
+
+
 class TestModules(unittest.TestCase):
     def test_use_relative_file(self):
         import os

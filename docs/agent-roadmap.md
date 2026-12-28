@@ -241,6 +241,30 @@ measured evidence, no experiment result path can label a program
 claim as verified, and checkpoints still round-trip with the new
 fields.
 
+### 12 • Replays against legacy checkpoints must not report false drift | honesty
+
+Queue 11 added `belief` and `assumption_belief` to every attempt
+record, but `examples/reconcile/checkpoint.json` was recorded before
+that change. `compare_attempts` diffs the union of normalized keys,
+so the flagship replay now reports `attempt 0: belief` and
+`attempt 0: assumption_belief` as drift against a checkpoint that
+simply predates the fields - false divergence in the demo that exists
+to prove we never fake agreement.
+
+- [ ] Tolerate only honest absences: `compare_attempts` gains an
+  opt-in `tolerate_legacy_additive` mode (default stays strict) that
+  ignores a declared additive field only when the *recorded* side
+  predates it; value drift on any known field still counts, and the
+  driver reports tolerated fields explicitly instead of hiding them.
+- [ ] Regressions pin both directions: a legacy record missing the
+  additive fields compares clean under the opt-in while unknown or
+  value-level drift is still reported, and the default comparison
+  keeps the old strict behavior.
+
+**Exit**: `driver.py replay` against the committed pre-queue-11
+checkpoint exits 0 with the tolerated fields named in the output, and
+no path can turn a real value drift into a silent pass.
+
 ## How to decide whether bruh is earning its place
 
 Run the same invoice and calculator tasks with three approaches. Use a small standard-library Python implementation, v0.3 with an external coordinator, and the experimental bruh runner. Hold the model, task prompt, input fixtures, checker, permissions, budget and interruption point constant. Give each agent only the artifacts produced by its approach. Count the coordinator and manifest as part of the implementation.

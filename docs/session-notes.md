@@ -4,6 +4,36 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## Language proposal + host index assignment (2026-12-28)
+
+- **Completed:** queue item 08, part 4 -- the small language proposal
+  (`docs/language-proposal.md`, commit 2b04ed5) and its first landed
+  construct, host index assignment (proposal section 1, commit 6fd6522).
+  The proposal specifies six constructs with grammar, name binding,
+  evaluation order, failure propagation, effect boundaries and keyword
+  migration; all marked PROPOSED, none advertised as runnable. The
+  historical vision doc at the repo root is preserved and referenced.
+- **Files changed:** `docs/language-proposal.md` (new); `bruh/parser.py`
+  (assign_index statement), `bruh/interpreter.py` (exec_assign_index,
+  shared `_read_index`/`_write_index`), `bruh/analysis.py` (inspect
+  indexed targets), `tests/test_bruh.py` (5 new tests),
+  `tests/conformance/manifest.json` + fixture move
+  (list_index_assign divergent -> shared).
+- **Checks:** 212 host tests OK; web 21 OK; conformance 24/24
+  (13 same, 11 divergent) with `bruh0_only_features` now empty. A
+  14-case probe verified error-wording parity with bruh0 (e.g.
+  "index 5 out of range (length 3)"), no-write-on-failure, nested
+  targets, and rejection of string and non-string map targets.
+- **Assumption challenged:** the proposal's own landing order put
+  source-only inspection (§6) first, but host index assignment (§1) was
+  cheaper and closed the last bruh0-only manifest feature; landed §1
+  first. The roadmap tick describes both accurately.
+- **Unresolved issue:** bruh0 still diverges on empty-list truthiness,
+  for/break, and try/fallback (all tracked in the manifest).
+- **Smallest next runnable experiment:** proposal section 5 -- align
+  bruh0 `is_truthy` to falsy `[]` and `{}`; the truthiness_empty_list
+  fixture flips to shared with a one-function change and no parser risk.
+
 ## Calculator regression-repair experiment (2026-12-28)
 
 - **Completed:** queue item 08, part 3 — the second example domain at

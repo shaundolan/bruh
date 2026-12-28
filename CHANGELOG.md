@@ -147,6 +147,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   separate decision recorded under `state/` and promotion to the canonical
   engine is out of scope. Expected output is committed as
   `examples/repair/expected-trace.md`.
+- Language proposal (`docs/language-proposal.md`, queue item 08): six
+  evidence-grounded constructs, each specified with grammar, name binding,
+  evaluation order, failure propagation, effect boundaries and keyword
+  migration; contextual keywords preferred; every construct marked PROPOSED
+  and not runnable. The historical vision doc at the repo root is preserved
+  and referenced as predecessor.
+- Host index assignment (language proposal section 1, first construct
+  landed): the parser accepts `NAME '[' expr ']' '=' expr` as a new
+  `assign_index` statement; the runtime writes lists (int index, negative
+  index supported) and maps (string keys only) and refuses string targets;
+  any failure leaves the container untouched; source-only inspection walks
+  indexed targets. Conformance fixture `list_index_assign` flips from
+  bruh0-only divergence to shared (both engines print `[1, 9, 3]`), so
+  `bruh0_only_features` in the manifest is now empty. Suite: 212 tests.
 
 ### Fixed
 

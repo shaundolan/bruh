@@ -393,7 +393,7 @@ bruh/
 tests/
   golden/
     protocol_pairs.json  golden request/response pairs for the agent protocol
-  test_bruh.py      207 tests: lexer, parser, semantics, agentic features, protocol,
+  test_bruh.py      212 tests: lexer, parser, semantics, agentic features, protocol,
                     checkpoints, receipt store, calculator apps, repair driver,
                     thick client, web bridge, self-hosting
   test_web.py       21 tests: web session manager, HTTP bridge, steering worker
@@ -419,6 +419,10 @@ docs/
   agent-roadmap.md  post-v0.3 implementation brief and queue
   session-notes.md  newest-first work-session notes
   trust-model.md    how bruh constrains authority under a hostile-author model
+  language-proposal.md
+                    PROPOSED (not runnable): grammar, binding, evaluation and
+                    migration rules for constructs that helped; section 1
+                    (host index assignment) has landed
 apps/
   calc.bru          calculator ENGINE in pure bruh (zero UI, capability-gated)
   thick_client.py   tkinter thick client driving calc.bru in-process

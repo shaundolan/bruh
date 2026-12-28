@@ -170,6 +170,33 @@ The trust model in [docs/trust-model.md](trust-model.md) designs bruh on the ass
 
 **Exit**: for every ❌ and 🟡 row in the trust-model status table, either a shipped protection with a regression test or an explicit, documented reason it stays open. Proposed syntax (`verify()`, `receipt()`, `policy`) stays non-runnable until a second example needs it.
 
+### 10 • Investigate beliefs: epistemic status at runtime | epistemics
+
+Trust-model §6 names five epistemic statuses - **told** (the program
+claims it), **observed** (the host measured it), **established** (the
+host independently verified it), **authorized** (the monitor granted it)
+and **cannot-know** (no evidence either way). Shipped examples of each
+exist across the intent report, checker verdicts, grants and receipts,
+but no single runtime concept keeps them apart: nothing in the report
+path stops a `told` fact from being read as `established`, which is
+exactly the failure the §1 finding committed.
+
+- [ ] `bruh/beliefs.py`: a host-side module that tags every fact a host
+  report carries with one of the five statuses from trust-model §6,
+  mapping each status to the shipped source that justifies it
+  (declarations -> told, audit events -> observed, checker verdicts on
+  original input -> established, grants/manifest allowance ->
+  authorized, unresolved conflicts -> cannot-know).
+- [ ] Non-promotion regression: a program's own claims - printed
+  output, its `audit()` entries, declared intents - can never be
+  tagged `established`; only host-verified facts get that status.
+- [ ] Wire the tags into the intent report so report consumers read
+  statuses, not raw fields.
+
+**Exit**: no shipped report path can label a program-claimed fact as
+host-verified, each §6 status maps to a shipped field or is honestly
+absent, and regressions pin the separation.
+
 ## How to decide whether bruh is earning its place
 
 Run the same invoice and calculator tasks with three approaches. Use a small standard-library Python implementation, v0.3 with an external coordinator, and the experimental bruh runner. Hold the model, task prompt, input fixtures, checker, permissions, budget and interruption point constant. Give each agent only the artifacts produced by its approach. Count the coordinator and manifest as part of the implementation.

@@ -331,12 +331,15 @@ differentially tested.
 ### 15 | Native bootstrap runtime: `bruh.exe` without Python | platform
 
 A zero-dependency Rust crate at `native/bruh` runs `.bru`
-programs with no Python at runtime. The AST-walking stage is
-the debug-parity stage the spec permits; the bytecode VM
-(IR-2) with VM-enforced budgets and snapshots is the next
-stage. The Python implementation stays untouched as the
-oracle: `native/run_differential.py` runs every fixture
-through both engines and requires byte-identical output.
+programs with no Python at runtime. Queue 15 is complete:
+the AST-walking stage serves as the debug-parity stage the
+spec permits, the bytecode VM (IR-2) carries VM-enforced
+budgets behind `--vm`/`--budget`, and execution snapshots
+(IR-3) serialize full VM state to deterministic JSONL via
+`--snapshot-out`/`--snapshot-each`. The Python implementation
+stays untouched as the oracle: `native/run_differential.py`
+runs every fixture through both engines and requires
+byte-identical output.
 
 - [x] Increment 1: arithmetic, strings, map literals and
   insertion-ordered map rendering - including the `{a: 1}` and
@@ -367,6 +370,12 @@ through both engines and requires byte-identical output.
 **Exit**: `bruh.exe` executes the conformance subset
 byte-identically with no Python in the chain, then carries
 VM-enforced budgets and snapshots.
+
+**Status**: complete - exit criteria met. The VM tier and
+budgets landed in increment 4, execution snapshots in
+increment 5, and the differential harness now requires
+19/19 fixtures three-way byte-identical with deterministic
+snapshot files across paired runs.
 
 ## How to decide whether bruh is earning its place
 

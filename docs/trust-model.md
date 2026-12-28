@@ -168,7 +168,7 @@ code as of this document:
 | Protection | Status | Evidence / gap |
 | --- | --- | --- |
 | Capability registry (host decides) | ✅ | `bruh/capabilities.py` two-sided gate; shipped |
-| Host-supplied checker on original input | ✅ | `bruh/experiments.py`; failing checker is never a pass |
+| Host-supplied checker on original input | ✅ | `bruh/experiments.py`; failing checker is never a pass — including a structured `{"verdict": False}`, honored rather than lost to truthiness (regression-pinned) |
 | Isolated execution environment | 🟡 | Fresh interpreter per candidate, `use` disabled, print captured; `bruh/sandbox.py` additionally offers a fresh OS process per run with a wall-clock kill, fresh memory and no capability smuggling (5 regression tests) — but the process still runs as the same user, so no OS-level isolation |
 | Source inspection before execution | 🟡 | `bruh/analysis.py` is sound on the tuple AST, but static analysis of a Turing-complete language cannot bound runtime behavior |
 | Budgets and attempt limits | 🟡 | Manifest governs; budget/manifest contradictions rejected; but statement-counting cannot interrupt a blocking host callback |

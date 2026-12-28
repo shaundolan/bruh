@@ -4,6 +4,59 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## bruh0 maps (2026-12-28)
+
+- **Completed:** bruh0 learned map literals (language proposal section 4,
+  the fourth and last bruh0 language increment; commit d24f782). Braces
+  parse in expression position, string keys only; keys/values evaluate
+  left to right once each; `{}` is falsy like `[]`; duplicate keys are
+  last-wins; statement-position `{` is still a block.
+- **Key insight:** the host registry has no dict constructor, so a bruh0
+  map is a list of `[key, value]` pairs and `is_map_shape` (a bruh0
+  function guarded by bruh0's own `try/fallback`, executing at host
+  level) decides between pair-lists and real lists. The second insight
+  came from probing before designing: a raw index expression inside
+  bruh0.bru rides the host's own `_read_index` (bruh0 source is itself
+  bruh source), so the missing-key and non-string-key error messages
+  come back as the host's exact strings for free - proven at bruh0.bru
+  line 634 pre-edit and line 731 post-edit (out-of-range message with
+  bruh0's own line number, host's own text). The feared TypeError
+  leakage in the fall-through never happened because the fall-through
+  only fires when `is_map_shape` says the value is not a pairs-list.
+- **Files changed:** `selfhost/bruh0.bru` (parse_primary `{` case,
+  ev `map`, `is_map_shape`, map-aware ev `index` with host fall-through,
+  header/comment updates); `tests/conformance/fixtures/map_literal.bru`
+  (new shared fixture) replacing `fixtures/divergent/host_only_map.bru`
+  (deleted); `tests/conformance/manifest.json` (assert-verified flip,
+  maps bullet removed from `host_only_features`); `tests/test_bruh.py`
+  (13 new tests); README, CHANGELOG, this note.
+- **Checks:** 20-case bruh0 probe battery ALL OK against the pinned
+  16-case host table (literal+read, missing key, non-string key,
+  bare-word and number keys rejected, empty-map falsy, dup last-wins,
+  map-in-list, eval order once, key order, read in cond, statement
+  block unaffected, trailing comma, string/list indexing unchanged,
+  `5["a"]`, pairs-list read, try-missing-key); self-digestion (`bru_run`
+  over bruh0's own source) still `done`; conformance 24/24 (18 same, 6
+  divergent, 4 host_only bullets), map_literal PASS; `tests/test_bruh.py`
+  Ran 242 OK; `tests/test_web.py` Ran 21 OK.
+- **Assumption challenged:** I expected the index fall-through to leak
+  raw Python errors for non-container bases. Probing showed the host
+  `_read_index` answers first with its exact messages; probe before
+  designing, exactly the lesson from the reconcile hardcode miss.
+- **Deliberate divergences (recorded in the manifest note, not fixed):**
+  `str(map)`/`print(map)` differ (host `{a: 1}`, bruh0 pairs-list repr);
+  `len(map)` works on bruh0 but errors on the host; for-in over a map
+  works on bruh0 but the host rejects it; `{}` and `[]` are
+  indistinguishable on bruh0; bruh0 rejects bare-word keys the host
+  parser accepts (string keys only, per the proposal); error line
+  numbers are bruh0.bru's own.
+- **Unresolved:** index assignment into maps is out of scope (proposal
+  section 4 specifies reads only); `{}` vs `[]` ambiguity remains an
+  accepted consequence of the pairs-list representation.
+- **Next runnable experiment:** the three-approach measurement study
+  (stdlib Python vs v0.3 + coordinator vs bruh runner) per the roadmap
+  section "How to decide whether bruh is earning its place".
+
 ## bruh0 try/fallback (2026-12-28)
 
 - **Completed:** bruh0 learned `try`/`fallback` (language proposal section

@@ -10,7 +10,7 @@ and a JSON protocol for machine orchestration.
 
 Everything here actually runs: lexer, recursive-descent parser, tree-walking
 interpreter, capability registry, REPL, agent protocol server, a self-hosted
-interpreter written in bruh, and a 229-test suite. No placeholders.
+interpreter written in bruh, and a 242-test suite. No placeholders.
 
 ```
 bruh> let x = 6
@@ -271,7 +271,11 @@ a private frame via variable-table snapshot/restore), `if/else`, `while`,
 position; the loop variable leaks after the loop, matching the host),
 `return`, lists, indexing, arithmetic incl. `%`, comparisons, `and`/`or`
 (short-circuit), strings with escapes, `#` comments, and the builtins
-`print/len/str/num/error`. Truthiness matches the host rule: `null`, `0`,
+`print/len/str/num/error`. Map literals `{ "a": 1 }` parse in
+expression position with string keys only and are lists of pairs on
+bruh0, so reads and error rules match the host while `str(map)` does
+not (docs/language-proposal.md section 4). Truthiness matches the host rule:
+`null`, `0`,
 `""` and `[]` are falsy (docs/language-proposal.md section 5). `try { }
 fallback { }` is contextual (a bare `try` stays an identifier); `err` is
 bound as a string in the fallback scope only and disappears when it exits,
@@ -279,7 +283,7 @@ and `break`/`continue`/`return` pass through a try to the enclosing loop
 or function (docs/language-proposal.md section 3). Errors are
 raised cleanly and surfaced by `bru_run` as `Error: ...` output lines.
 
-Honest v0 limits: no maps or closures in the target
+Honest v0 limits: no closures in the target
 language, and `break`/`continue` cannot cross a function-call boundary
 (they are return values on bruh0, so a signal escaping a function body is
 an error); functions must be defined before first
@@ -402,7 +406,7 @@ bruh/
 tests/
   golden/
     protocol_pairs.json  golden request/response pairs for the agent protocol
-  test_bruh.py      229 tests: lexer, parser, semantics, agentic features, protocol,
+  test_bruh.py      242 tests: lexer, parser, semantics, agentic features, protocol,
                     checkpoints, receipt store, calculator apps, repair driver,
                     thick client, web bridge, self-hosting
   test_web.py       21 tests: web session manager, HTTP bridge, steering worker

@@ -198,6 +198,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `host_only_features` has 5 entries. Suite: 229 tests (10 new self-hosted
   tests).
 
+- bruh0 map literals (language proposal section 4, fourth and last bruh0
+  language increment): `{ "key": expr }` parses in expression position with
+  string keys only (a number key is a parse error; the host's bare-word-key
+  leniency is a recorded divergence), keys and values evaluate left to
+  right exactly once, `{}` and trailing commas are allowed, and a
+  statement-position `{` is still a block. The host registry has no dict
+  constructor, so a bruh0 map is a list of `[key, value]` pairs;
+  `is_map_shape` (guarded by bruh0's own `try/fallback`, executing at
+  host level) distinguishes pairs-lists from real lists, so ordinary list
+  and string indexing keeps the host's exact error messages via
+  fall-through. Missing-key and non-string-key reads raise the host's
+  messages (`no key 'c' in map`, `map keys must be strings, got 1`) and
+  duplicate keys resolve last-wins. Conformance fixture `host_only_map`
+  flips to shared as `map_literal`; the suite is now 18 same / 6
+  divergent and `host_only_features` has 4 entries. Suite: 242 tests
+  (13 new self-hosted tests).
+
 ### Fixed
 
 - `selfhost/run.py` decided success by matching captured output for

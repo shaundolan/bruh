@@ -953,6 +953,82 @@ goal "main" {
         self.assertEqual(res["intent_verdict"]["status"], "rejected")
 
 
+class TestIsolatedExecution(unittest.TestCase):
+    """Queue 09 item 4: subprocess-isolated runs (bruh.sandbox)."""
+
+    SRC = '''capability remember
+capability recall
+goal "main" {
+  remember("k", 41)
+  return recall("k")
+}'''
+
+    PEEK = '''capability recall
+goal "main" {
+  return recall("k")
+}'''
+
+    HEAVY = '''goal "main" {
+  let i = 0
+  let t = 0
+  while i < 100000000 {
+    let t = t + i
+    let i = i + 1
+  }
+  return t
+}'''
+
+    def _run(self, source, **kw):
+        from bruh.sandbox import run_isolated
+        return run_isolated(source, "main", **kw)
+
+    def test_isolated_run_matches_in_process_contract(self):
+        from bruh.runner import run_goal_structured
+        isolated = self._run(self.SRC)
+        direct = run_goal_structured(self.SRC, "main",
+                                     capability_registry=default_registry())
+        self.assertTrue(isolated["ok"])
+        self.assertEqual(isolated["value"], 41)
+        self.assertEqual(isolated["value_type"], "number")
+        self.assertEqual(isolated["intent_verdict"], {"status": "not_checked"})
+        events = [e["event"] for e in isolated["events"]]
+        self.assertIn("goal_start", events)
+        self.assertIn("goal_finish", events)
+        self.assertEqual(isolated["value"], direct["value"])
+        self.assertEqual(len(isolated["audit"]), len(direct["audit"]))
+
+    def test_memory_does_not_cross_the_process_boundary(self):
+        first = self._run(self.SRC)  # remembers "k" inside its own process
+        self.assertEqual(first["value"], 41)
+        second = self._run(self.PEEK)  # fresh process: fresh memory
+        self.assertTrue(second["ok"])
+        self.assertIsNone(second["value"])
+
+    def test_unknown_capability_policy_fails_visibly(self):
+        from bruh.sandbox import IsolationError
+        with self.assertRaises(IsolationError) as ctx:
+            self._run(self.SRC, registry="host-registry")
+        self.assertIn("unknown capability policy", str(ctx.exception))
+
+    def test_timeout_kills_the_isolated_run(self):
+        from bruh.sandbox import IsolationError
+        with self.assertRaises(IsolationError) as ctx:
+            self._run(self.HEAVY, budget_units=50000000, timeout_secs=0.5)
+        self.assertIn("killed", str(ctx.exception))
+
+    def test_audit_trail_wiring_records_monitor_side(self):
+        from bruh.auditlog import AuditTrail
+        from bruh.runner import run_goal_structured
+        trail = AuditTrail()
+        result = run_goal_structured(self.SRC, "main",
+                                     capability_registry=default_registry(),
+                                     audit_trail=trail)
+        self.assertTrue(result["ok"])
+        events = [r["event"] for r in trail._records]
+        self.assertIn("goal_run", events)
+        self.assertIn("capability_call", events)
+
+
 class TestModules(unittest.TestCase):
     def test_use_relative_file(self):
         import os

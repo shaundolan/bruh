@@ -25,6 +25,8 @@ cannot interrupt an arbitrary blocking host callback (a capability that
 blocks forever is not stopped by the budget).
 """
 
+import copy
+
 from .intent_report import (IntentPolicyError, apply_intent_policy,
                             build_intent_report)
 from .interpreter import (BreakSignal, BruhError, BruhFunction,
@@ -99,8 +101,8 @@ class StructuredRun(Interpreter):
     and range allocation, and records ordered events."""
 
     def __init__(self, capability_registry=None, budget_units=10000,
-                 output_limit=100):
-        super().__init__(capability_registry)
+                 output_limit=100, audit_trail=None):
+        super().__init__(capability_registry, audit_trail=audit_trail)
         self.budget_limit = int(budget_units)
         self.budget_used = 0
         self.output_limit = int(output_limit)
@@ -249,7 +251,7 @@ def _diagnostic(code, message, phase, goal, attempt, file, line=0):
 
 def run_goal_structured(source, goal_name, budget_units=10000, output_limit=100,
                         capability_registry=None, base_dir=None, file=None,
-                        attempt=1, intent_policy=None):
+                        attempt=1, intent_policy=None, audit_trail=None):
     """Parse ``source``, load it, then run one goal under host-owned limits.
 
     Returns a JSON-serializable result dict:
@@ -271,6 +273,11 @@ def run_goal_structured(source, goal_name, budget_units=10000, output_limit=100,
     host that only inspects ``ok`` can never silently forgive. A policy
     that raises fails the run as ``intent_policy_error`` - a broken host
     check is never reported as acceptance.
+
+    ``audit_trail`` is the optional host monitor trail (``bruh.auditlog``);
+    every event is mirrored to it as it happens, so the trail is written by
+    the monitor even for runs that fail. ``result["audit"]`` is a deep copy,
+    so later interpreter activity cannot mutate what the caller received.
     """
     result = {
         "ok": False,
@@ -287,7 +294,8 @@ def run_goal_structured(source, goal_name, budget_units=10000, output_limit=100,
         "intents": {},
         "intent_verdict": {"status": "not_checked"},
     }
-    interp = StructuredRun(capability_registry, budget_units, output_limit)
+    interp = StructuredRun(capability_registry, budget_units, output_limit,
+                           audit_trail=audit_trail)
     if base_dir is not None:
         interp.base_dir = base_dir
 
@@ -295,7 +303,7 @@ def run_goal_structured(source, goal_name, budget_units=10000, output_limit=100,
         result["events"] = interp.events_snapshot()
         result["budget"] = interp.budget_snapshot()
         result["output"] = list(interp.output)
-        result["audit"] = [dict(entry) for entry in interp.audit_log]
+        result["audit"] = copy.deepcopy(interp.audit_log)
         result["diagnostic"] = diagnostic
         report = build_intent_report(interp)
         result["intents"] = report

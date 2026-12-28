@@ -267,14 +267,18 @@ end under bruh0.
 
 Supported subset (v0): `let`/assignment, `fn` with recursion (each call gets
 a private frame via variable-table snapshot/restore), `if/else`, `while`,
+`for NAME in list` with `break`/`continue` (contextual keywords in statement
+position; the loop variable leaks after the loop, matching the host),
 `return`, lists, indexing, arithmetic incl. `%`, comparisons, `and`/`or`
 (short-circuit), strings with escapes, `#` comments, and the builtins
 `print/len/str/num/error`. Truthiness matches the host rule: `null`, `0`,
 `""` and `[]` are falsy (docs/language-proposal.md section 5). Errors are
 raised cleanly and surfaced by `bru_run` as `Error: ...` output lines.
 
-Honest v0 limits: no `for`, `break`/`continue`, maps, `try/fallback`, or
-closures in the target language; functions must be defined before first
+Honest v0 limits: no maps, `try/fallback`, or closures in the target
+language, and `break`/`continue` cannot cross a function-call boundary
+(they are return values on bruh0, so a signal escaping a function body is
+an error); functions must be defined before first
 call; the goal/intent/capability layer stays in the host implementation.
 The path forward is incremental: extend bruh0's subset, then migrate the
 agent layer in — the interpreter never needs to run under anything but
@@ -394,7 +398,7 @@ bruh/
 tests/
   golden/
     protocol_pairs.json  golden request/response pairs for the agent protocol
-  test_bruh.py      212 tests: lexer, parser, semantics, agentic features, protocol,
+  test_bruh.py      219 tests: lexer, parser, semantics, agentic features, protocol,
                     checkpoints, receipt store, calculator apps, repair driver,
                     thick client, web bridge, self-hosting
   test_web.py       21 tests: web session manager, HTTP bridge, steering worker

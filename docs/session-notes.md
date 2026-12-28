@@ -4,6 +4,42 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## bruh0 for-in + break/continue (2026-12-28)
+
+- **Completed:** queue item 08, second bruh0 measured increment: for-in
+  loops with break/continue (language proposal section 2, commit 1f8320f).
+  `selfhost/bruh0.bru` parses `for NAME in list` contextually, propagates
+  `break`/`continue` signals through statement lists, and executes for
+  loops with a single iterable evaluation; `break` outside a loop is an
+  error.
+- **Files changed:** selfhost/bruh0.bru (parser, exec, call_fn guard,
+  bru_run top-level check, header); fixtures/divergent/host_only_for_loop.bru
+  and host_only_break.bru replaced by shared fixtures/for_loop.bru and
+  fixtures/break_stmt.bru; tests/conformance/manifest.json flipped both
+  entries to `same` and host_only_features now has 6 bullets; 7 new
+  TestSelfHosted tests via a new `_status` helper (tests/test_bruh.py);
+  README.md; CHANGELOG.md.
+- **Checks:** tests/test_bruh.py Ran 219 tests OK; conformance 24/24,
+  16 same / 8 divergent, RESULT green; tests/test_web.py Ran 21 OK;
+  12-case probe battery green (fixtures, continue-on-2, nested break
+  inner-only, loop-variable leak pin, non-list/string errors, outside-loop
+  error, contextual identifiers, return crossing for); self-digestion
+  `bru_run(bruh0's own source)` -> done, engine still evaluates afterwards.
+- **Assumption challenged:** bruh0 has no type introspection, so the
+  non-list iterable guard is structural: `iterable == str(iterable)`
+  rejects exactly strings, and other non-iterables (e.g. numbers) fail
+  naturally in `len()`.
+- **Deliberate divergences:** loop variable leaks after the loop in both
+  engines (body-scoping deferred as a joint host+bruh0 change); break/
+  continue cannot cross a function-call boundary on bruh0 because signals
+  are return values, so an escaping signal is an error there; no
+  second-stage bootstrap claim.
+- **Unresolved:** try/fallback (proposal section 3) is still host-only;
+  maps (section 4) land last.
+- **Next experiment:** bruh0 try/fallback flipping the host_only_try
+  fixture, `err` bound as a string visible in the fallback scope only,
+  break/continue never crossing a try.
+
 ## bruh0 truthiness alignment (2026-12-28)
 
 - **Completed:** queue item 08, part 5 -- first bruh0 measured increment:

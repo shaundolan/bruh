@@ -170,6 +170,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   14 same / 10 divergent. Bootstrap evidence: `bru_run` over bruh0's own
   source returns `done` and the engine still evaluates programs after;
   a full second-stage bootstrap is not claimed.
+- bruh0 for-in loops with `break`/`continue` (language proposal section 2,
+  second bruh0 measured increment): contextual `for NAME in` parsing,
+  statement-position `break`/`continue` (ordinary identifiers elsewhere),
+  signal propagation through `exec_stmts`, and a for executor that
+  evaluates the iterable exactly once, rejects strings structurally and
+  other non-iterables via `len()`, and redefines the loop variable each
+  iteration so it leaks after the loop like the current host (body-scoping
+  is a deferred joint host+bruh0 change). `break`/`continue` cannot cross a
+  call frame on bruh0 (signals are return values); a signal escaping a
+  function body or the top level is an error. Conformance fixtures
+  `host_only_for_loop` and `host_only_break` flip to shared as `for_loop`
+  and `break_stmt`; the suite is now 16 same / 8 divergent and
+  `host_only_features` has 6 entries. Suite: 219 tests (7 new self-hosted
+  tests).
 
 ### Fixed
 

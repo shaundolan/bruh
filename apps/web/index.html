@@ -43,6 +43,20 @@
   .ev.denied b { color:var(--red); }
   #status { font-size:12px; color:var(--dim); margin-top:10px; }
   .note { font-size:12px; color:var(--dim); margin-top:10px; line-height:1.5; }
+  .steer { margin-top:20px; }
+  .steer h2 { margin-top:16px; }
+  .steer .row { display:flex; gap:8px; flex-wrap:wrap; }
+  .steer .row button { flex:1 1 110px; font-size:12px; padding:10px 6px; }
+  .badge { display:inline-block; border-radius:6px; padding:2px 10px; font-size:12px;
+           border:1px solid var(--line); margin-right:6px; }
+  .badge.ok { border-color:#2f5e33; color:#9fe8a5; }
+  .badge.bad { border-color:#5e2f2f; color:var(--red); }
+  .badge.warn { border-color:#5e4d2f; color:var(--amber); }
+  .steer .evidence { background:#0b0e11; border:1px solid var(--line); border-radius:8px;
+           padding:10px 12px; font-size:12px; color:var(--dim); line-height:1.6;
+           margin:6px 0; overflow-x:auto; }
+  .steer .evidence b { color:var(--text); }
+  #sOffer { margin:8px 0; font-size:12px; color:var(--amber); }
 </style>
 </head>
 <body>
@@ -72,6 +86,37 @@
       <h2>audit() — append-only, interpreter-enforced</h2>
       <div id="audit"></div>
     </div>
+  </div>
+
+  <div class="card steer">
+    <h1 style="font-size:16px">flagship experiment: <span style="color:var(--green)">reconcile</span></h1>
+    <div class="sub">the same experiment the Python driver runs, steered from here.
+      one goal, two candidate readings, one write. the worker re-verifies with the
+      oracle before the host commits anything.
+      session <span id="sSid" style="color:var(--dim)"></span></div>
+
+    <div class="row" style="margin:10px 0">
+      <button onclick="sTrial('rows')">Trial (rows)</button>
+      <button onclick="sTrial('conflict')">Trial (conflict)</button>
+      <button onclick="sResume()">Resume</button>
+      <button onclick="sReplay()">Replay</button>
+      <button onclick="sCommit()">Commit</button>
+      <button class="danger" onclick="sReset()">Reset</button>
+    </div>
+    <div id="sOffer" hidden></div>
+    <div id="sStatus">connecting&hellip;</div>
+
+    <h2>goal &amp; candidate readings</h2>
+    <div id="sGoal" class="note">run status to load the manifest.</div>
+
+    <h2>trial evidence</h2>
+    <div id="sEvidence" class="note">no trial yet.</div>
+
+    <h2>pending decision</h2>
+    <div id="sPending" class="note">&mdash;</div>
+
+    <h2>receipt &amp; budget</h2>
+    <div id="sReceipt" class="note">no receipt yet.</div>
   </div>
 </div>
 
@@ -158,7 +203,152 @@ async function boot() {
   await refreshAudit();
   show("0");
 }
+// ------------------------------------------------ steering (flagship experiment)
+// Separate session id so the server factory routes 'steer*' to the steering
+// worker. Actions are serialized per-sid through a promise queue, and every
+// response is tagged with an epoch: after Reset the epoch advances and any
+// response from the old session is discarded instead of resurrecting stale UI.
+const sSid = "steer-" + Math.random().toString(36).slice(2, 10);
+let sEpoch = 0;
+let sQueue = Promise.resolve();
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c =>
+    ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+async function sApi(req) {
+  const r = await fetch("/api", { method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({ sid: sSid, req }) });
+  return r.json();
+}
+
+function sRun(req) {
+  const epoch = sEpoch;
+  sQueue = sQueue.then(async () => {
+    const resp = await sApi(req);
+    if (epoch !== sEpoch) return;  // reset happened; this response is stale
+    if (!resp || resp.ok === false) {
+      if (resp && (resp.status === "interrupted" || resp.status === "dead")) {
+        sOffer(resp.status);
+      } else if (resp && resp.error) {
+        sSet("sStatus", "worker says: " + esc(resp.error));
+      }
+      return;
+    }
+    sHide("sOffer");
+    if (resp.action === "status") return sRenderStatus(resp);
+    if (resp.action === "trial") return sRenderTrial(resp);
+    if (resp.action === "resume") {
+      return resp.accepted ? sRenderTrial(resp) : sRenderResumeDenied(resp);
+    }
+    if (resp.action === "replay") return sRenderReplay(resp);
+    if (resp.action === "commit") return sRenderCommit(resp);
+    if (resp.action === "reset") { sEpoch += 1; return steerBoot(); }
+  }).catch(() => { sOffer("dead"); });
+  return sQueue;
+}
+
+function sSet(id, html) { $(id).innerHTML = html; }
+function sOffer(why) {
+  sSet("sOffer", `<span class="badge bad">${esc(why)}</span> the worker session was ` +
+    "closed by the server (timeout or crash). The experiment state survives on disk " +
+    "&mdash; press Resume (or any button) to start a fresh session and continue from " +
+    "the checkpoint.");
+  $("sOffer").hidden = false;
+}
+function sHide(id) { $(id).hidden = true; }
+
+function sBadge(text, cls) {
+  return `<span class="badge ${cls || ""}">${esc(text)}</span>`;
+}
+
+function sRenderStatus(s) {
+  sSet("sGoal",
+    `<b>goal:</b> ${esc(s.goal)}<br>` +
+    (s.candidates || []).map(c =>
+      `<span class="tag goal">${esc(c.priority)}. ${esc(c.name)}</span> ` +
+      `<span class="note">assumes: ${esc(c.assumption)}</span>`).join("<br>") +
+    `<br><span class="note">attempt limit: ${esc(s.attempt_limit)}</span>`);
+  const cp = s.checkpoint;
+  sSet("sPending", cp
+    ? `pending action: <b>${esc(cp.pending_action)}</b> &mdash; attempts ` +
+      `${esc(cp.attempts_used)}/${esc(cp.attempt_limit)} used` +
+      (s.fixture ? `, fixture: ${esc(s.fixture)}` : "")
+    : "no trial yet &mdash; press Trial (rows) or Trial (conflict).");
+  const r = s.receipt;
+  sSet("sReceipt", r
+    ? `receipt: <b>${esc(r.effect_id)}</b> &mdash; status ${esc(r.status)} &mdash; ` +
+      esc(JSON.stringify(r.payload))
+    : "no receipt yet &mdash; nothing has been written.");
+  sSet("sStatus", `session ${esc(sSid)} &mdash; status loaded.`);
+}
+
+function sAttempts(attempts) {
+  return (attempts || []).map((a, i) =>
+    `<div class="evidence"><b>attempt ${i + 1}</b> ` +
+    Object.entries(a).map(([k, v]) => `${esc(k)}: ${esc(JSON.stringify(v))}`).join(" &middot; ") +
+    `</div>`).join("");
+}
+
+function sRenderTrial(t) {
+  const good = t.outcome === "verified" || t.outcome === "committed";
+  const cls = good ? "ok" : (t.outcome === "unresolved" ? "warn" : "bad");
+  sSet("sEvidence",
+    sBadge("outcome: " + t.outcome, cls) +
+    sBadge("pending: " + t.pending_action) +
+    (t.explanation ? `<div class="evidence"><b>why this attempt was judged: </b>` +
+      esc(t.explanation) + `</div>` : "") +
+    (t.problem ? `<div class="evidence"><b>problem: </b>${esc(t.problem)}</div>` : "") +
+    sAttempts(t.attempts));
+  if (t.budget) {
+    sSet("sPending", `pending action: <b>${esc(t.pending_action)}</b> &mdash; attempts ` +
+      `${esc(t.budget.attempts_used)}/${esc(t.budget.attempt_limit)} used, ` +
+      `${esc(t.budget.attempts_remaining)} remaining.`);
+  }
+  sSet("sStatus", `trial (${esc(t.fixture)}) complete.`);
+  return sRun({ cmd:"status" });
+}
+
+function sRenderResumeDenied(r) {
+  sSet("sPending", sBadge("resume refused", "bad") +
+    `<div class="evidence"><b>reasons:</b> ${esc(JSON.stringify(r.reasons || []))}` +
+    (r.restart ? " &mdash; the host wants a restart" : "") + `</div>`);
+  sSet("sStatus", "resume was refused; the checkpoint is untouched.");
+}
+
+function sRenderReplay(r) {
+  const diff = r.differences === "none" || !r.differences;
+  sSet("sEvidence",
+    sBadge("replay differences: " + (r.differences === "none" ? "none" : esc(JSON.stringify(r.differences))), diff ? "ok" : "bad") +
+    sBadge("store " + (r.store_unchanged ? "unchanged" : "CHANGED"), r.store_unchanged ? "ok" : "bad") +
+    sAttempts(r.attempts));
+  sSet("sStatus", "replay done &mdash; the recorded trace was re-run and compared.");
+}
+
+function sRenderCommit(c) {
+  sSet("sReceipt",
+    sBadge("committed", "ok") +
+    sBadge(c.idempotent ? "idempotent replay: same receipt" : "first write", c.idempotent ? "ok" : "warn") +
+    `<div class="evidence">payload: <b>${esc(JSON.stringify(c.payload))}</b></div>`);
+  sSet("sStatus", "write committed &mdash; the receipt above is durable.");
+  return sRun({ cmd:"status" });
+}
+
+function sTrial(fixture) { sRun({ cmd:"trial", fixture }); }
+function sResume() { sRun({ cmd:"resume" }); }
+function sReplay() { sRun({ cmd:"replay" }); }
+function sCommit() { sRun({ cmd:"commit" }); }
+function sReset() { sRun({ cmd:"reset" }); }
+
+async function steerBoot() {
+  $("sSid").textContent = sSid;
+  await sRun({ cmd:"status" });
+}
+
 boot();
+steerBoot();
 </script>
 </body>
 </html>

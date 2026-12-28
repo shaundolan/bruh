@@ -162,7 +162,7 @@ In this sketch, require is a hard input check. An assumption is a testable predi
 
 The trust model in [docs/trust-model.md](trust-model.md) designs bruh on the assumption that the author of every program could be actively dishonest. The current interpreter is **not** a security sandbox yet; this queue closes the honest gaps in that document, host-side first, in the existing Python host and stdlib.
 
-- [ ] Move the audit trail outside the program: tamper-evident, monitor-written evidence (append-only host log or hash-chained records) so `audit()` entries are observations by the host, not claims by the subject.
+- [x] Move the audit trail outside the program: tamper-evident, monitor-written evidence (append-only host log or hash-chained records) so `audit()` entries are observations by the host, not claims by the subject. Shipped: `bruh/auditlog.py` — a hash-chained JSONL trail written only by the monitor, with `verify_trail` catching edits, deletions and forged appends (6 regression tests); `audit()` hands out deep copies after a probe showed a bruh program could rewrite the in-process log.
 - [ ] Information-flow control: constrain which fixtures and capability results may reach which capabilities; a candidate should not be able to route data from `recall` into `remember` without an explicit, host-checked path.
 - [ ] Intent verification: compare declared intents against observed actions and report visible discrepancies instead of silently forgiving them.
 - [ ] OS-level isolation options for trial runs (separate process boundaries, restricted environment) so "fresh interpreter per candidate" becomes "fresh execution boundary per candidate".

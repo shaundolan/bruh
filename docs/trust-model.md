@@ -51,7 +51,7 @@ they are not runnable syntax and must not be advertised as such.**
 | `describe()` | Observed metadata | shipped — live snapshot of interpreter state |
 | `inspect_source()` / `inspect` | Static analysis | shipped — source-only inventory, runs nothing |
 | capability registry gate | Authorized | shipped — the host decides; the program asks |
-| `audit()` | Recorded | shipped — append-only trail, but originates in-process (see §4 V) |
+| `audit()` | Recorded | shipped — the in-process log is the subject's own; the monitor mirrors every event into a tamper-evident trail (`bruh/auditlog.py`, see §4 V) |
 | `verify()` | Independently checked | **PROPOSED** — not runnable; would let the host, not the agent, recheck results |
 | `receipt()` | Confirmed | **PROPOSED** — not runnable; would tie success to host-owned durable evidence (`bruh.store.ReceiptStore` is the closest shipped analogue, and it is a host API, not language syntax) |
 
@@ -136,8 +136,13 @@ being logged.
    `audit()` is a useful record, but by itself it is a claim by the
    logged subject. Durable evidence must be written by the monitor —
    today that is the checkpoint (host-written JSON, revisions as
-   sha256 hashes) and the receipt store (host-owned sqlite3, write and
-   receipt in one transaction).
+   sha256 hashes), the receipt store (host-owned sqlite3, write and
+   receipt in one transaction), and the hash-chained audit trail
+   (`bruh/auditlog.py`): the monitor mirrors every event to a JSONL
+   trail whose records carry `prev_hash` and a sha256 of their
+   contents, so `verify_trail` reports any edit, deletion or forged
+   append. A chain cannot stop an attacker who recomputes every
+   downstream hash, so it pairs with the commitments above.
 6. **Verification is specific.** A verdict must state what was checked
    and what remains unknown — not a bare boolean. This is the lesson of
    the §1 finding: "expected 2000" is only meaningful alongside "two
@@ -165,7 +170,7 @@ code as of this document:
 | Isolated execution environment | 🟡 | Fresh interpreter per candidate, `use` disabled, print captured — but same OS process, no OS-level isolation |
 | Source inspection before execution | 🟡 | `bruh/analysis.py` is sound on the tuple AST, but static analysis of a Turing-complete language cannot bound runtime behavior |
 | Budgets and attempt limits | 🟡 | Manifest governs; budget/manifest contradictions rejected; but statement-counting cannot interrupt a blocking host callback |
-| Protected audit trail | ❌ | `audit()` is in-process and writable by the subject; no tamper-evident store yet |
+| Protected audit trail | ✅ | `audit()` hands out deep copies; the monitor mirrors events to `bruh/auditlog.py`, a hash-chained trail `verify_trail` re-checks end to end (regression-tested; pairs with the receipt store as external commitment) |
 | Information-flow control | ❌ | Nothing constrains data moving between capabilities or fixtures |
 | Intent verification | ❌ | Intent is recorded, never checked against behavior |
 | Process/memory isolation | ❌ | One Python process runs everything; a hostile program shares the host's address space |

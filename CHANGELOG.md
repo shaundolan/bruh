@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Tamper-evident audit trail (queue 09, item 1): `bruh/auditlog.py` — a
+  hash-chained, append-only JSONL trail that only the host monitor writes.
+  Every record carries `prev_hash` and a sha256 over its canonical JSON;
+  `verify_trail()` reports the first broken record (invalid JSON, missing
+  field, seq gap or reorder, broken chain link, hash mismatch).
+  `Interpreter` gained an `audit_trail` parameter and mirrors every
+  audited event to it; `audit()` now hands out deep copies, because a
+  probe showed a bruh program could otherwise rewrite the monitor's
+  in-process log through map-key assignment. Closes the trust model's
+  "Protected audit trail" gap; the module documents the honesty boundary
+  (a chain cannot stop an attacker who recomputes every downstream hash)
+  and pairs with the receipt store as external commitment. Regression
+  tests: 6 trail tests plus 2 deep-copy tests.
+
 - Three-approach measurement study (docs/experiments/three-approach/): the
   roadmap's "does the language reduce work" question, run against the same
   invoice task with three coordinators - stdlib Python (A), the v0.3 host

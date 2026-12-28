@@ -4,6 +4,38 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## Queue 09 begins: tamper-evident audit trail (2026-12-28)
+
+- **Completed:** queue 09 item 1. `bruh/auditlog.py` ships a hash-chained
+  JSONL audit trail written only by the host monitor; `Interpreter` takes
+  an `audit_trail` and mirrors every audited event (goal_run,
+  capability granted/denied/called) into it. `audit()` now hands out deep
+  copies. Closes the trust model §5 "Protected audit trail" row
+  (❌ → ✅). Commits: the deep-copy fix (eaf086c) and the trail (00986f9).
+- **Probe-derived finding:** a bruh program could rewrite the monitor's
+  in-process log — `let t = audit(); t[0]["event"] = "capability_granted"`
+  worked because map-key assignment is legal and `audit()` returned the
+  shared entry dicts. Probed, confirmed, fixed, regression-tested.
+- **Honest boundary:** the hash chain detects any edit that does not
+  recompute every downstream hash; an attacker with trail-file access and
+  the algorithm could forge a consistent chain. The trail pairs with the
+  receipt store / checkpoint as external commitment.
+- **Also this session:** the study's raw results initially contained an
+  absolute temp path with the machine username; `measure.py` now redacts
+  it (HOME → `<HOME>`), local history was rebuilt clean, and both leak
+  greps passed before the push (origin/main 266b194).
+- **Checks:** tests.test_bruh Ran 250 OK (242 baseline + 2 deep-copy
+  regressions + 6 trail tests); tests.test_web Ran 21 OK; conformance
+  24/24 (18 same, 6 divergent).
+- **Assumption challenged:** that `audit()` was a harmless read-only
+  builtin. It handed out the monitor's own records.
+- **Unresolved:** queue 09 items 2–5 (information-flow control, intent
+  verification, OS-level isolation options, hostile-input tests); the
+  remaining ❌/🟡 trust-model rows stay open.
+- **Smallest next experiment:** probe what `recall` → `remember` allows
+  today — can a candidate route recalled fixture data into a remembered
+  write without a host-checked path?
+
 ## Three-approach measurement study (2026-12-28)
 
 - **Completed:** ran the roadmap's "how to decide whether bruh is earning

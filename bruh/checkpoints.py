@@ -37,6 +37,7 @@ __all__ = [
 #: Schema version of the checkpoint format itself. Bump on any incompatible
 #: change to the fields below; ``validate_checkpoint`` rejects other values.
 CHECKPOINT_VERSION = 1
+_COMPARISON_VERSION = 2
 
 #: Fields excluded from replay comparisons: volatile, host-environment data
 #: that must never influence whether two runs count as the same observation.
@@ -171,8 +172,20 @@ def make_checkpoint(run_id, source, fixture, manifest, report,
             "every attempt is spent and no candidate verified; a human "
             "must decide the next move")
 
+    extra = {}
+    if "mode" in report:
+        extra = {"mode": report["mode"], "selected": report["selected"],
+                 "complete": report["complete"],
+                 "modules_revision": report["modules_revision"]}
+        if report["complete"] and not report["verified"]:
+            pending = "ask_human"
+            problem = report["problem"] or "comparison finished without a selection"
+        elif outcome == "exhausted":
+            problem = "attempt limit reached before comparison finished"
+
     return {
-        "schema": CHECKPOINT_VERSION,
+        **extra,
+        "schema": _COMPARISON_VERSION if extra else CHECKPOINT_VERSION,
         "run_id": run_id,
         "program_revision": revision(source),
         "fixture_revision": revision(fixture),
@@ -211,9 +224,11 @@ def validate_checkpoint(checkpoint, source=None, fixture=None,
         return ["checkpoint must be a JSON object"]
     reasons = []
     schema = checkpoint.get("schema")
-    if schema != CHECKPOINT_VERSION or isinstance(schema, bool):
-        return [f"unsupported checkpoint schema {schema!r}; "
-                f"expected {CHECKPOINT_VERSION}"]
+    if schema == _COMPARISON_VERSION:
+        if checkpoint.get("mode") not in ("evaluate_all", "best_verified"):
+            return ["comparison schema requires a comparison mode"]
+    elif schema != CHECKPOINT_VERSION or isinstance(schema, bool):
+        return [f"unsupported checkpoint schema {schema!r}"]
     missing = [key for key in _REQUIRED_KEYS if key not in checkpoint]
     if missing:
         return ["checkpoint missing required keys: " + ", ".join(missing)]
@@ -305,7 +320,8 @@ def _outcome_from(attempts, verified, default="exhausted"):
 def resume_experiment(checkpoint, source, fixture, checker,
                       max_budget=10000, registry=None, input_validator=None,
                       conflict_check=None, checker_version=1,
-                      policy_version=1):
+                      policy_version=1, *, mode="first_verified", scorer=None,
+                      expected_revision=None, modules=None):
     """Continue a recorded experiment in a fresh process.
 
     The checkpoint is treated as a claim: its schema, the program and
@@ -320,15 +336,30 @@ def resume_experiment(checkpoint, source, fixture, checker,
     before it may commit; recheck events are recorded as verification,
     never as new strategy attempts. Returns a dict with 'ok', 'reasons',
     'restart' and 'report'; a stale or inconsistent checkpoint gets reasons
-    plus the restart path and never a report.
+    plus the restart path and never a report. For comparisons supply the
+    original mode, scorer and modules, plus expected_revision saved by
+    the host when exporting the checkpoint.
     """
-    from .experiments import (_run_candidate, ExperimentError,
+    from .experiments import (_check_mode, _check_value, _evaluate, _score,
+                              _run_candidate, ExperimentError,
                               _screen_inputs, _validate_manifest,
                               candidate_order)
 
     reasons = validate_checkpoint(checkpoint, source=source, fixture=fixture,
                                   checker_version=checker_version,
                                   policy_version=policy_version)
+    if not reasons and mode != checkpoint.get("mode", "first_verified"):
+        reasons.append("host mode differs from checkpoint")
+    if not reasons and mode != "first_verified":
+        if checkpoint["schema"] != _COMPARISON_VERSION:
+            reasons.append("comparison schema mismatch")
+        if checkpoint.get("modules_revision") != revision(modules or {}):
+            reasons.append("module revision mismatch")
+        if fixture is None and checkpoint["fixture_revision"] != revision(None):
+            reasons.append("fixture revision mismatch")
+    if not reasons and (mode != "first_verified" or expected_revision is not None):
+        if expected_revision != revision(checkpoint):
+            reasons.append("comparison requires the host's saved checkpoint revision")
     if reasons:
         return {"ok": False, "reasons": reasons,
                 "restart": _RESTART_PATH, "report": None}
@@ -340,6 +371,7 @@ def resume_experiment(checkpoint, source, fixture, checker,
                 "reasons": [f"manifest embedded in the checkpoint is "
                             f"invalid: {exc}"],
                 "restart": _RESTART_PATH, "report": None}
+    _check_mode(mode, scorer, registry)
     if not callable(checker):
         raise ExperimentError("checker must be a host callable")
     if input_validator is not None and not callable(input_validator):
@@ -387,6 +419,47 @@ def resume_experiment(checkpoint, source, fixture, checker,
         "rechecked": False,
     }
 
+    if mode != "first_verified":
+        # Only a pinned host record can supply the completed prefix. Never
+        # inherit its proposed effect or assume the last pass was the winner.
+        ordered = candidate_order(candidates)
+        if tried != [cand["name"] for _, cand in ordered[:len(tried)]]:
+            return {"ok": False, "reasons": ["invalid comparison attempt order"],
+                    "restart": _RESTART_PATH, "report": None}
+        # Check policy drift before mixing fresh and recorded observations.
+        for old in attempts:
+            if old["evidence"]["cost"]["limit"] != max_budget:
+                return {"ok": False, "reasons": ["trial budget changed"],
+                        "restart": _RESTART_PATH, "report": None}
+            if old["status"] == "blocked":
+                continue
+            verdict = _check_value(checker, fixture, old["value"],
+                                   old["candidate"], comparison=True)
+            current = dict(old)
+            if verdict and scorer is not None:
+                _score(current, scorer, fixture)
+            if verdict != old["verdict"] or compare_attempts(old, current):
+                return {"ok": False, "reasons": ["checker or score changed"],
+                        "restart": _RESTART_PATH, "report": None}
+        report.update(mode=mode, selected=None, complete=False, effect_proposal=None,
+                      modules_revision=checkpoint["modules_revision"])
+        _evaluate(report, candidates, limit, effect, source, fixture, checker,
+                  max_budget, modules, None, None, mode, scorer)
+        # Both prior values and new trials go through the checker unless blocked.
+        report["rechecked"] = any(rec["verdict"] is not None for rec in attempts)
+        name = report["selected"]
+        if name in tried:
+            original = attempts[tried.index(name)]
+            rec = _run_candidate(source, by_name[name], fixture, checker,
+                                 max_budget, modules, None, comparison=True)
+            _score(rec, scorer, fixture)
+            if compare_attempts(original, rec):
+                return {"ok": False, "reasons": ["selected candidate changed on recheck"],
+                        "restart": _RESTART_PATH, "report": None}
+            report["verification"].append(rec)
+            report["cost"]["budget_used_total"] += rec["evidence"]["cost"]["used"]
+        return {"ok": True, "reasons": [], "restart": None, "report": report}
+
     if pending == "commit":
         # Recheck the recorded result before anything may commit. The stored
         # value is a claim; only a fresh run through the current checker
@@ -400,7 +473,7 @@ def resume_experiment(checkpoint, source, fixture, checker,
                     "restart": _RESTART_PATH, "report": None}
         name = verified_names[-1]
         rec = _run_candidate(source, by_name[name], fixture, checker,
-                             max_budget, None, registry)
+                             max_budget, modules, registry)
         # A recheck is verification work, not a new strategy attempt: it
         # gets its own record so attempt counts stay honest and the
         # report can be checkpointed again.
@@ -432,7 +505,7 @@ def resume_experiment(checkpoint, source, fixture, checker,
             continue
         spent += 1
         rec = _run_candidate(source, cand, fixture, checker,
-                             max_budget, None, registry)
+                             max_budget, modules, registry)
         report["attempts"].append(rec)
         cost = rec["evidence"]["cost"]
         if cost:

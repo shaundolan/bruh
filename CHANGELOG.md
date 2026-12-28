@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Optional `evaluate_all` and `best_verified` modes for host experiments,
+  with per-trial evidence, host scoring and schema 2 comparison checkpoints.
+  The default still stops at the first verified answer and uses schema 1.
 - End-to-end regressions for the shipped reconcile demo (queue 13):
   `TestExampleReconcile` runs the read-only `driver.py` commands
   (`replay`, `conflict`) against the committed artifacts and
@@ -50,7 +53,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entries and declared intents can never become `established`; the
   intent report now carries a `fact_statuses` field. Regression
   tests: 7 `TestBeliefs`.
-
 - Hostile-input hardening regressions (queue 09, item 5): probes ran
   5000-deep nested parens/brackets, unterminated strings, trailing
   garbage, NUL bytes, 1 MB literals, 20k-statement floods and

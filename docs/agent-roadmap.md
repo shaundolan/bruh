@@ -131,11 +131,11 @@ In this sketch, require is a hard input check. An assumption is a testable predi
 
 ### 06 • Make handoff and replay first-class
 
-- [ ] Add a versioned JSON checkpoint at completed attempt boundaries. Include run ID, program and fixture revisions, checker and policy versions, ordered completed attempts, evidence references, remaining budget, pending action and next eligible strategies. Exclude live frames, credentials and implicit permissions.
-- [ ] Implement inspect, trial, resume and commit as separate operations. Introduce a protocol feature inventory so clients can detect available commands. Old commands retain their response shapes. Use explicit schema versions, stable identifiers and golden request/response pairs.
-- [ ] On resume validate revisions and reconstruct state from trusted inputs. Recheck the result before commit. Reapply current host permissions and remaining limits. Treat imported checkpoints as claims to validate. Reject stale or inconsistent records with a reason and a restart path.
-- [ ] For the demonstration use a host-owned test store with a receipt keyed by run and effect ID. Save the write and receipt together in one transaction, for example using standard-library SQLite. An identical request returns its receipt. The same ID with different content fails. Leave external integrations out until their retry guarantees are defined.
-- [ ] Replay recorded observations without invoking live capabilities. Compare normalized event order, verdicts and values. Exclude timestamps and process IDs. Simulate interruption before commit and after the write but before response delivery. Verify one stored effect across process restarts.
+- [x] Add a versioned JSON checkpoint at completed attempt boundaries. Include run ID, program and fixture revisions, checker and policy versions, ordered completed attempts, evidence references, remaining budget, pending action and next eligible strategies. Exclude live frames, credentials and implicit permissions.
+- [x] Implement inspect, trial, resume and commit as separate operations. Introduce a protocol feature inventory so clients can detect available commands. Old commands retain their response shapes. Use explicit schema versions, stable identifiers and golden request/response pairs.
+- [x] On resume validate revisions and reconstruct state from trusted inputs. Recheck the result before commit. Reapply current host permissions and remaining limits. Treat imported checkpoints as claims to validate. Reject stale or inconsistent records with a reason and a restart path.
+- [x] For the demonstration use a host-owned test store with a receipt keyed by run and effect ID. Save the write and receipt together in one transaction, for example using standard-library SQLite. An identical request returns its receipt. The same ID with different content fails. Leave external integrations out until their retry guarantees are defined.
+- [x] Replay recorded observations without invoking live capabilities. Compare normalized event order, verdicts and values. Exclude timestamps and process IDs. Simulate interruption before commit and after the write but before response delivery. Verify one stored effect across process restarts.
 
 **Exit**: two fresh processes complete the flagship example. The second needs no chat history. A replay has zero live effects. A stale plan cannot commit.
 
@@ -157,6 +157,18 @@ In this sketch, require is a hard input check. An assumption is a testable predi
 - [ ] Extend bruh0 in measured increments. Start with the smallest missing feature required by a real conformance fixture. Require a demonstrated second-stage bootstrap before claiming the interpreter runs itself.
 
 **Exit**: shared fixtures pass on both engines. Differences are enumerated with minimal examples. Keep any feature that only helped one demo experimental.
+
+### 09 • Harden under a hostile-author model | security
+
+The trust model in [docs/trust-model.md](trust-model.md) designs bruh on the assumption that the author of every program could be actively dishonest. The current interpreter is **not** a security sandbox yet; this queue closes the honest gaps in that document, host-side first, in the existing Python host and stdlib.
+
+- [ ] Move the audit trail outside the program: tamper-evident, monitor-written evidence (append-only host log or hash-chained records) so `audit()` entries are observations by the host, not claims by the subject.
+- [ ] Information-flow control: constrain which fixtures and capability results may reach which capabilities; a candidate should not be able to route data from `recall` into `remember` without an explicit, host-checked path.
+- [ ] Intent verification: compare declared intents against observed actions and report visible discrepancies instead of silently forgiving them.
+- [ ] OS-level isolation options for trial runs (separate process boundaries, restricted environment) so "fresh interpreter per candidate" becomes "fresh execution boundary per candidate".
+- [ ] Hostile-input hardening tests: adversarial fixtures, checkpoints-as-claims under tampering, budget/manifest contradictions, and programs that lie in their own output, each with a regression proving the monitor still holds.
+
+**Exit**: for every ❌ and 🟡 row in the trust-model status table, either a shipped protection with a regression test or an explicit, documented reason it stays open. Proposed syntax (`verify()`, `receipt()`, `policy`) stays non-runnable until a second example needs it.
 
 ## How to decide whether bruh is earning its place
 

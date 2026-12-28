@@ -1,0 +1,20 @@
+# Truthiness: the falsy set both engines share (0, "", null).
+# Empty-list truthiness diverges; see divergent/truthiness_empty_list.bru.
+if 0 {
+    print("zero: truthy")
+} else {
+    print("zero: falsy")
+}
+if "" {
+    print("empty str: truthy")
+} else {
+    print("empty str: falsy")
+}
+if null {
+    print("null: truthy")
+} else {
+    print("null: falsy")
+}
+if "hi" {
+    print("nonempty str: truthy")
+}

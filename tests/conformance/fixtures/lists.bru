@@ -1,0 +1,8 @@
+# Lists: literal, len, index read (including negative), concatenation.
+# Index assignment diverges; see divergent/list_index_assign.bru.
+let xs = [1, 2, 3]
+print("len " + str(len(xs)))
+print("first " + str(xs[0]))
+print("neg " + str(xs[-1]))
+let ys = [4]
+print("cat " + str(xs + ys))

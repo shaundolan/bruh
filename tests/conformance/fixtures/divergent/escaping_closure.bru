@@ -1,0 +1,13 @@
+# DIVERGENT: escaping closure (host-only).
+# The host closes over the defining environment, so adder sees base
+# after make() returns. bruh0 snapshots a private frame per call and
+# restores it on return, so adder's body cannot see base.
+fn make() {
+    let base = 10
+    fn adder() {
+        return base
+    }
+    return adder
+}
+let f = make()
+print(str(f()))

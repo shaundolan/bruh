@@ -1,0 +1,8 @@
+# DIVERGENT: empty-list truthiness.
+# host truthy() treats [] as falsy; bruh0 is_truthy only falsifies
+# null, 0 and "", so [] is truthy there.
+if [] {
+    print("empty list: truthy")
+} else {
+    print("empty list: falsy")
+}

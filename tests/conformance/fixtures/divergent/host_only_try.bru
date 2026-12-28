@@ -1,0 +1,8 @@
+# DIVERGENT: try/fallback (host-only).
+# bruh0 has no try statement at the language level it parses;
+# `try` is parsed as a variable reference.
+try {
+    error("boom")
+} fallback {
+    print("caught")
+}

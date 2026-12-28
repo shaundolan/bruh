@@ -1,0 +1,17 @@
+# Scope: function frames are isolated from the caller; a nested
+# function that does not capture outer state works on both engines.
+let x = 1
+fn f() {
+    let x = 2
+    print("inner " + str(x))
+    return x
+}
+print("ret " + str(f()))
+print("outer " + str(x))
+fn outer() {
+    fn inner() {
+        return 7
+    }
+    return inner()
+}
+print(str(outer()))

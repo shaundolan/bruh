@@ -1,0 +1,232 @@
+{
+  "description": "Conformance manifest: shared fixtures run on BOTH engines (the host Interpreter and bruh0, the self-hosted interpreter in selfhost/bruh0.bru). Each fixture records the expected observation per engine and whether the two agree. Divergent fixtures are minimal examples of one difference each; they are expected to diverge and are pinned per engine so an accidental change on either side fails the run.",
+  "engines": {
+    "host": "bruh.interpreter.Interpreter (the Python implementation, v0.3)",
+    "bruh0": "selfhost/bruh0.bru run via selfhost/run.py run_bruh0_status(); status is bru_run()'s return value ('done'/'error'), never matched against printed text"
+  },
+  "normalization": "Error comparisons strip a leading 'Error: ' and any 'line <n>: ' prefix from both engines. bruh0 error line numbers refer to bruh0.bru's own source lines and are meaningless per fixture, so they are always stripped. Host messages keep their wording; bruh0 wording differences are recorded as divergent fixtures.",
+  "host_only_features": [
+    "for-in loops (fixtures/divergent/host_only_for_loop.bru)",
+    "break / continue (fixtures/divergent/host_only_break.bru)",
+    "map literals and map indexing (fixtures/divergent/host_only_map.bru)",
+    "try/fallback (fixtures/divergent/host_only_try.bru)",
+    "sort(), range(), map(), filter(), reduce(), keys() builtins (fixtures/divergent/host_only_sort_range.bru covers sort/range)",
+    "escaping closures: a function that outlives its defining call sees the defining environment (fixtures/divergent/escaping_closure.bru); bruh0 snapshots and restores a private frame per call",
+    "agents / goals / intents / capabilities / audit statements",
+    "use / module loading",
+    "empty list and empty map are falsy (host truthy()); bruh0 is_truthy falsifies only null, 0 and '' (fixtures/divergent/truthiness_empty_list.bru)"
+  ],
+  "bruh0_only_features": [
+    "index assignment statements xs[i] = v: the host parser only accepts NAME '=' expr, so index assignment is a host parse error, while bruh0's parser accepts index targets (fixtures/divergent/list_index_assign.bru)"
+  ],
+  "fixtures": [
+    {
+      "name": "recursion",
+      "file": "fixtures/recursion.bru",
+      "area": "recursion",
+      "agreement": "same",
+      "host": { "status": "done", "output": "fib(10) = 55" },
+      "bruh0": { "status": "done", "output": "fib(10) = 55" }
+    },
+    {
+      "name": "scope",
+      "file": "fixtures/scope.bru",
+      "area": "scope",
+      "agreement": "same",
+      "host": { "status": "done", "output": "inner 2\nret 2\nouter 1\n7" },
+      "bruh0": { "status": "done", "output": "inner 2\nret 2\nouter 1\n7" },
+      "note": "Function frames are isolated on both engines; a nested function that does not capture outer state works on both. Escaping closures diverge (see divergent/escaping_closure.bru)."
+    },
+    {
+      "name": "truthiness",
+      "file": "fixtures/truthiness.bru",
+      "area": "truthiness",
+      "agreement": "same",
+      "host": { "status": "done", "output": "zero: falsy\nempty str: falsy\nnull: falsy\nnonempty str: truthy" },
+      "bruh0": { "status": "done", "output": "zero: falsy\nempty str: falsy\nnull: falsy\nnonempty str: truthy" },
+      "note": "Covers the falsy set both engines share. Empty-list truthiness diverges (see divergent/truthiness_empty_list.bru)."
+    },
+    {
+      "name": "short_circuit",
+      "file": "fixtures/short_circuit.bru",
+      "area": "short-circuiting",
+      "agreement": "same",
+      "host": { "status": "done", "output": "false\ntrue\n7\n9" },
+      "bruh0": { "status": "done", "output": "false\ntrue\n7\n9" }
+    },
+    {
+      "name": "arithmetic",
+      "file": "fixtures/arithmetic.bru",
+      "area": "arithmetic",
+      "agreement": "same",
+      "host": { "status": "done", "output": "7\n9\n3\n3.5\n-2\ntrue\ntrue" },
+      "bruh0": { "status": "done", "output": "7\n9\n3\n3.5\n-2\ntrue\ntrue" }
+    },
+    {
+      "name": "loops",
+      "file": "fixtures/loops.bru",
+      "area": "arithmetic",
+      "agreement": "same",
+      "host": { "status": "done", "output": "15" },
+      "bruh0": { "status": "done", "output": "15" },
+      "note": "while loops agree; for/break/continue are host-only."
+    },
+    {
+      "name": "strings",
+      "file": "fixtures/strings.bru",
+      "area": "arithmetic",
+      "agreement": "same",
+      "host": { "status": "done", "output": "ab\ntrue\n5\n42\n43" },
+      "bruh0": { "status": "done", "output": "ab\ntrue\n5\n42\n43" }
+    },
+    {
+      "name": "lists",
+      "file": "fixtures/lists.bru",
+      "area": "lists",
+      "agreement": "same",
+      "host": { "status": "done", "output": "len 3\nfirst 1\nneg 3\ncat [1, 2, 3, 4]" },
+      "bruh0": { "status": "done", "output": "len 3\nfirst 1\nneg 3\ncat [1, 2, 3, 4]" },
+      "note": "Negative indexing works on both (bruh0 lists are host lists). Index assignment diverges (see divergent/list_index_assign.bru)."
+    },
+    {
+      "name": "error_division_by_zero",
+      "file": "fixtures/error_division_by_zero.bru",
+      "area": "invalid-input",
+      "agreement": "same",
+      "host": { "status": "error", "error_contains": "division by zero" },
+      "bruh0": { "status": "error", "output_contains": "division by zero" }
+    },
+    {
+      "name": "error_index_out_of_range",
+      "file": "fixtures/error_index_out_of_range.bru",
+      "area": "invalid-input",
+      "agreement": "same",
+      "host": { "status": "error", "error_contains": "index 5 out of range (length 3)" },
+      "bruh0": { "status": "error", "output_contains": "index 5 out of range (length 3)" }
+    },
+    {
+      "name": "error_builtin",
+      "file": "fixtures/error_builtin.bru",
+      "area": "invalid-input",
+      "agreement": "same",
+      "host": { "status": "error", "error_contains": "boom" },
+      "bruh0": { "status": "error", "output_contains": "boom" }
+    },
+    {
+      "name": "error_str_num_concat",
+      "file": "fixtures/error_str_num_concat.bru",
+      "area": "invalid-input",
+      "agreement": "same",
+      "host": { "status": "error", "error_contains": "use str() to convert numbers before concatenating with +" },
+      "bruh0": { "status": "error", "output_contains": "use str() to convert numbers before concatenating with +" }
+    },
+    {
+      "name": "truthiness_empty_list",
+      "file": "fixtures/divergent/truthiness_empty_list.bru",
+      "area": "truthiness",
+      "agreement": "divergent",
+      "host": { "status": "done", "output": "empty list: falsy" },
+      "bruh0": { "status": "done", "output": "empty list: truthy" },
+      "note": "Behavioral divergence: host truthy() treats [] and {} as falsy; bruh0 is_truthy falsifies only null, 0 and ''. Minimal example: if [] { ... }."
+    },
+    {
+      "name": "list_index_assign",
+      "file": "fixtures/divergent/list_index_assign.bru",
+      "area": "lists",
+      "agreement": "divergent",
+      "host": { "status": "error", "error_contains": "unexpected '=' in expression" },
+      "bruh0": { "status": "done", "output": "[1, 9, 3]" },
+      "note": "bruh0-only feature: index assignment. The host parser accepts only NAME '=' expr statements; bruh0's parser accepts index targets. Minimal example: xs[1] = 9."
+    },
+    {
+      "name": "error_undefined_var",
+      "file": "fixtures/divergent/error_undefined_var.bru",
+      "area": "invalid-input",
+      "agreement": "divergent",
+      "host": { "status": "error", "error_contains": "undefined variable 'nope'" },
+      "bruh0": { "status": "error", "output_contains": "undefined variable: nope" },
+      "note": "Wording-only divergence: both engines reject undefined variables; the host repr-quotes the name, bruh0 uses a colon form."
+    },
+    {
+      "name": "error_syntax",
+      "file": "fixtures/divergent/error_syntax.bru",
+      "area": "invalid-input",
+      "agreement": "divergent",
+      "host": { "status": "error", "error_contains": "expected 'NAME', got '='" },
+      "bruh0": { "status": "error", "output_contains": "expected a name but found '='" },
+      "note": "Wording-only divergence: both parsers reject 'let = 5' with different messages."
+    },
+    {
+      "name": "error_unknown_function",
+      "file": "fixtures/divergent/error_unknown_function.bru",
+      "area": "invalid-input",
+      "agreement": "divergent",
+      "host": { "status": "error", "error_contains": "unknown function or capability 'nope'" },
+      "bruh0": { "status": "error", "output_contains": "unknown function: nope" },
+      "note": "Wording-only divergence: the host message also mentions capabilities because it has a capability registry; bruh0's builtins are print/len/str/num/error only."
+    },
+    {
+      "name": "error_arity_mismatch",
+      "file": "fixtures/divergent/error_arity_mismatch.bru",
+      "area": "invalid-input",
+      "agreement": "divergent",
+      "host": { "status": "error", "error_contains": "f() takes 1 arguments, got 0" },
+      "bruh0": { "status": "error", "output_contains": "f() expects 1 arguments" },
+      "note": "Wording-only divergence: both engines enforce arity; message forms differ."
+    },
+    {
+      "name": "host_only_for_loop",
+      "file": "fixtures/divergent/host_only_for_loop.bru",
+      "area": "host-only tracking",
+      "agreement": "divergent",
+      "host": { "status": "done", "output": "1\n2" },
+      "bruh0": { "status": "error", "output_contains": "expected ']'" },
+      "note": "Host-only feature: for-in loops. bruh0's parser does not know the for statement."
+    },
+    {
+      "name": "host_only_break",
+      "file": "fixtures/divergent/host_only_break.bru",
+      "area": "host-only tracking",
+      "agreement": "divergent",
+      "host": { "status": "done", "output": "3" },
+      "bruh0": { "status": "error", "output_contains": "undefined variable: break" },
+      "note": "Host-only feature: break/continue. bruh0 parses 'break' as a variable reference, which is undefined."
+    },
+    {
+      "name": "host_only_map",
+      "file": "fixtures/divergent/host_only_map.bru",
+      "area": "host-only tracking",
+      "agreement": "divergent",
+      "host": { "status": "done", "output": "1" },
+      "bruh0": { "status": "error", "output_contains": "unexpected token: {" },
+      "note": "Host-only feature: map literals and map indexing."
+    },
+    {
+      "name": "host_only_try",
+      "file": "fixtures/divergent/host_only_try.bru",
+      "area": "host-only tracking",
+      "agreement": "divergent",
+      "host": { "status": "done", "output": "caught" },
+      "bruh0": { "status": "error", "output_contains": "undefined variable: try" },
+      "note": "Host-only feature: try/fallback. bruh0 has no try statement; bru_run itself is written with bruh0's own fallback mechanism inside bruh0.bru."
+    },
+    {
+      "name": "host_only_sort_range",
+      "file": "fixtures/divergent/host_only_sort_range.bru",
+      "area": "host-only tracking",
+      "agreement": "divergent",
+      "host": { "status": "done", "output": "[1, 2, 3]\n[0, 1, 2]" },
+      "bruh0": { "status": "error", "output_contains": "unknown function: sort" },
+      "note": "Host-only builtins: sort()/range() (also map/filter/reduce/keys/describe). bruh0's builtins are print/len/str/num/error only."
+    },
+    {
+      "name": "escaping_closure",
+      "file": "fixtures/divergent/escaping_closure.bru",
+      "area": "scope",
+      "agreement": "divergent",
+      "host": { "status": "done", "output": "10" },
+      "bruh0": { "status": "error", "output_contains": "undefined variable: adder" },
+      "note": "Host-only feature: escaping closures. bruh0 snapshots a private frame per call and restores it on return, so a function returned from its defining call cannot see the defining frame's variables."
+    }
+  ]
+}

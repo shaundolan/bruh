@@ -1,0 +1,6 @@
+# DIVERGENT: index assignment (bruh0-only).
+# The host parser only accepts NAME '=' expr statements, so xs[1] = 9
+# is a parse error on the host; bruh0's parser accepts index targets.
+let xs = [1, 2, 3]
+xs[1] = 9
+print(str(xs))

@@ -1341,6 +1341,70 @@ class TestSelfHosted(unittest.TestCase):
         self.assertIn("fib(10) = 55", out)
         self.assertIn("nums[0] = 42", out)
 
+    def test_status_separate_from_printed_text(self):
+        # run.py imports: status must come from bru_run's return value,
+        # not from pattern-matching printed text.
+        import os
+        import sys
+        sys.path.insert(0, os.path.dirname(self.path))
+        import run as selfhost_run
+        # a SUCCESSFUL program that prints error-looking text is a success
+        status, out = selfhost_run.run_bruh0_status('print("Error: example")')
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "Error: example")
+        # a real failure is a failure, with the Error line as output
+        status, out = selfhost_run.run_bruh0_status("print(nope)")
+        self.assertEqual(status, "error")
+        self.assertTrue(out.startswith("Error: "))
+        # reuse after failure on the SAME interpreter: the next good run
+        # still reports done and only its own output
+        status, out = selfhost_run.run_bruh0_status("print(1 + 1)")
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "2")
+        # the text interface is preserved
+        self.assertEqual(selfhost_run.run_bruh0("print(3 * 4)"), "12")
+
+    def test_cli_success_printing_error_text(self):
+        # queue-08 regression: run.py must exit 0 when the program
+        # succeeds, even though its output starts with "Error: ".
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".bru", delete=False, encoding="utf-8") as f:
+            f.write('print("Error: example")\nprint("still fine")\n')
+            prog = f.name
+        try:
+            proc = subprocess.run(
+                [sys.executable, os.path.join(root, "selfhost", "run.py"), prog],
+                capture_output=True, text=True, cwd=root, timeout=120)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("Error: example", proc.stdout)
+            self.assertIn("still fine", proc.stdout)
+        finally:
+            os.unlink(prog)
+
+    def test_cli_real_failure_exit_code(self):
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".bru", delete=False, encoding="utf-8") as f:
+            f.write("print(nope)\n")
+            prog = f.name
+        try:
+            proc = subprocess.run(
+                [sys.executable, os.path.join(root, "selfhost", "run.py"), prog],
+                capture_output=True, text=True, cwd=root, timeout=120)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertIn("Error: ", proc.stdout)
+        finally:
+            os.unlink(prog)
+
     def test_bootstrap_cli(self):
         import os
         import subprocess

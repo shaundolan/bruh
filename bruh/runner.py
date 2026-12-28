@@ -220,6 +220,8 @@ _NEXT_ACTIONS = {
     "output_limit": "print less, or raise the host output_limit",
     "range_too_large": "shrink the range or raise the host budget",
     "unserializable_result": "return a JSON-serializable value from the goal",
+    "recursion_exhausted": "reduce the recursion depth or raise the host "
+                           "limit",
 }
 
 
@@ -285,6 +287,11 @@ def run_goal_structured(source, goal_name, budget_units=10000, output_limit=100,
     except ParseError as exc:
         return finish(_diagnostic("parse_error", exc.message, "parse",
                                   goal_name, attempt, file, exc.line))
+    except RecursionError:
+        return finish(_diagnostic("recursion_exhausted",
+                                  "the source is nested beyond the host "
+                                  "recursion limit", "parse",
+                                  goal_name, attempt, file))
 
     # -- load (top-level statements, imports, declarations) ----------------
     try:
@@ -296,6 +303,11 @@ def run_goal_structured(source, goal_name, budget_units=10000, output_limit=100,
         interp._emit("budget_stop", goal_name, exc.line, code=exc.code)
         return finish(_diagnostic(exc.code, str(exc), "load",
                                   goal_name, attempt, file, exc.line))
+    except RecursionError:
+        return finish(_diagnostic("recursion_exhausted",
+                                  "loading the program recursed beyond the "
+                                  "host recursion limit", "load",
+                                  goal_name, attempt, file))
 
     # -- goal --------------------------------------------------------------
     if goal_name not in interp.goals:
@@ -315,6 +327,12 @@ def run_goal_structured(source, goal_name, budget_units=10000, output_limit=100,
         interp._emit("goal_finish", goal_name, exc.line, status=exc.code)
         return finish(_diagnostic(exc.code, str(exc), "goal",
                                   goal_name, attempt, file, exc.line))
+    except RecursionError:
+        interp._emit("goal_finish", goal_name, goal_fn.line, status="error")
+        return finish(_diagnostic("recursion_exhausted",
+                                  f"goal {goal_name!r} exceeded the host "
+                                  "recursion limit", "goal",
+                                  goal_name, attempt, file, goal_fn.line))
 
     try:
         json_value, type_name = _serialize(value)

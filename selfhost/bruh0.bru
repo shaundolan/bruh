@@ -8,8 +8,8 @@
 #
 # Supported subset (bruh0):
 #   statements: let, assignment (var and index), fn, if/else/else-if,
-#               while, for (with break/continue), return, bare blocks,
-#               expression statements
+#               while, for (with break/continue), try/fallback,
+#               return, bare blocks, expression statements
 #   expressions: numbers, strings, true/false/null, identifiers, list
 #                literals, indexing, calls, unary - / not, * / %,
 #                + -, comparisons, and / or
@@ -22,7 +22,7 @@
 #   - break/continue cannot cross a function-call boundary the way the
 #     host's exceptions do (bruh0 signals are return values), so a
 #     signal that escapes a function body is an error
-#   - no maps, or try/fallback in the target
+#   - no maps in the target
 #   - functions must be defined before first call at top level
 
 # ---------------------------------------------------------------- state ---
@@ -266,6 +266,26 @@ fn parse_stmt() {
                 return ["break"]
             }
             return ["continue"]
+        }
+    }
+    # "try" is contextual: only "try {" ... "} fallback" starts a
+    # try statement (docs/language-proposal.md section 3); a bare
+    # "try" stays an ordinary identifier.
+    if peek_id("try") {
+        let t1 = toks[tpos + 1]
+        if t1[0] == "op" and t1[1] == "{" {
+            tpos = tpos + 1
+            let body = parse_block()
+            let t2 = peek()
+            if t2[0] == "id" and t2[1] == "fallback" {
+                tpos = tpos + 1
+                let t3 = peek()
+                if t3[0] == "op" and t3[1] == "{" {
+                    return ["try", body, ["block", parse_block()]]
+                }
+                return ["try", body, parse_expr()]
+            }
+            error("try expects a fallback")
         }
     }
     if peek_id("return") {
@@ -760,6 +780,41 @@ fn exec_stmt(s) {
             i = i + 1
         }
         return ["ok"]
+    }
+    if k == "try" {
+        # Every bruh0 function body executes on the host, so the
+        # host's own try/fallback is the catching mechanism here
+        # (docs/language-proposal.md section 3). Only BruhError-class
+        # failures are caught. break/continue/return are values, not
+        # exceptions, so they pass through the try untouched and reach
+        # the enclosing loop or function - the host re-raises the loop
+        # signals past try too, and return simply keeps propagating,
+        # so both engines keep the same rule.
+        try {
+            let r = exec_stmts(s[1])
+            if r[0] == "break" or r[0] == "continue" or r[0] == "ret" {
+                return r
+            }
+            return ["ok"]
+        } fallback {
+            # err is bound as a string and visible in the fallback
+            # scope only; the snapshot is restored when it exits, so
+            # err disappears afterwards (contextual, per the
+            # proposal).
+            let saved_vars = vars
+            gdef("err", err)
+            if s[2][0] == "block" {
+                let r = exec_stmts(s[2][1])
+                vars = saved_vars
+                if r[0] == "break" or r[0] == "continue" or r[0] == "ret" {
+                    return r
+                }
+                return ["ok"]
+            }
+            ev(s[2])
+            vars = saved_vars
+            return ["ok"]
+        }
     }
     if k == "break" {
         return ["break"]

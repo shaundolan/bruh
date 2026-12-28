@@ -1568,6 +1568,102 @@ class TestSelfHosted(unittest.TestCase):
         self.assertEqual(status, "done")
         self.assertEqual(out, "1")
 
+    def test_try_catches_error(self):
+        # fixtures/try_fallback.bru, shared with the host engine.
+        src = 'try {\n    error("boom")\n} fallback {\n    print("caught")\n}'
+        status, out = self._status(src)
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "caught")
+
+    def test_try_fallback_expression(self):
+        # Fallback may be an expression; its value is simply evaluated
+        # and discarded (there is no else-value semantics).
+        status, out = self._status(
+            'try {\n    error("boom")\n} fallback 42\n'
+            'print(str(7))')
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "7")
+
+    def test_try_err_bound_in_fallback(self):
+        # err is bound as a string inside the fallback scope only.
+        # The host raises the error, so the line numbers in err refer
+        # to bruh0.bru's own lines - assert on the message, not the line.
+        status, out = self._status(
+            'try {\n    error("boom")\n} fallback {\n'
+            '    print("caught: " + err)\n}\nprint(str(1))')
+        self.assertEqual(status, "done")
+        self.assertIn("caught:", out)
+        self.assertIn("boom", out)
+        self.assertIn("\n1", out)
+
+    def test_try_catches_division_by_zero(self):
+        status, out = self._status(
+            'try {\n    print(str(1 / 0))\n} fallback {\n'
+            '    print("no zero")\n}')
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "no zero")
+
+    def test_try_err_gone_after_fallback(self):
+        # Per the proposal, err disappears when the fallback exits.
+        # (The host leaks err after a try; bruh0 follows the proposal,
+        # so referencing err afterwards is an error here.)
+        status, out = self._status(
+            'try {\n    error("boom")\n} fallback {\n'
+            '    print("caught")\n}\nprint(str(err))')
+        self.assertEqual(status, "error")
+        self.assertIn("undefined variable: err", out)
+
+    def test_try_break_passes_through_to_enclosing_loop(self):
+        # break/continue are not exceptions: they pass through the try
+        # untouched and reach the enclosing loop; the fallback never
+        # runs.
+        src = ("let i = 0\n"
+               "while i < 10 {\n"
+               "    i = i + 1\n"
+               "    try {\n"
+               "        if i == 2 {\n            break\n        }\n"
+               "    } fallback {\n        print(\"wrong\")\n    }\n}\n"
+               "print(str(i))")
+        status, out = self._status(src)
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "2")
+
+    def test_try_fallback_failure_propagates(self):
+        # A failure inside the fallback is not re-caught: it propagates
+        # out of the try.
+        status, out = self._status(
+            'try {\n    error("boom")\n} fallback {\n'
+            '    error("again")\n}')
+        self.assertEqual(status, "error")
+        self.assertIn("again", out)
+
+    def test_try_is_contextual_keyword(self):
+        # try/fallback are contextual: a bare "try" is still an
+        # ordinary identifier.
+        status, out = self._status("let try = 5\nprint(str(try + 1))")
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "6")
+
+    def test_return_crosses_try(self):
+        status, out = self._status(
+            'fn f() {\n'
+            '    try {\n        return 5\n    } fallback {\n'
+            '        return 6\n    }\n'
+            '}\n'
+            'print(str(f()))')
+        self.assertEqual(status, "done")
+        self.assertEqual(out, "5")
+
+    def test_nested_try_catches_innermost_first(self):
+        status, out = self._status(
+            'try {\n'
+            '    try {\n        error("inner")\n    } fallback {\n'
+            '        error("mid")\n    }\n'
+            '} fallback {\n    print("outer got: " + err)\n}')
+        self.assertEqual(status, "done")
+        self.assertIn("outer got:", out)
+        self.assertIn("mid", out)
+
     def test_cli_success_printing_error_text(self):
         # queue-08 regression: run.py must exit 0 when the program
         # succeeds, even though its output starts with "Error: ".

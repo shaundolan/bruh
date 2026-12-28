@@ -7,7 +7,6 @@
   "normalization": "Error comparisons strip a leading 'Error: ' and any 'line <n>: ' prefix from both engines. bruh0 error line numbers refer to bruh0.bru's own source lines and are meaningless per fixture, so they are always stripped. Host messages keep their wording; bruh0 wording differences are recorded as divergent fixtures.",
   "host_only_features": [
     "map literals and map indexing (fixtures/divergent/host_only_map.bru)",
-    "try/fallback (fixtures/divergent/host_only_try.bru)",
     "sort(), range(), map(), filter(), reduce(), keys() builtins (fixtures/divergent/host_only_sort_range.bru covers sort/range)",
     "escaping closures: a function that outlives its defining call sees the defining environment (fixtures/divergent/escaping_closure.bru); bruh0 snapshots and restores a private frame per call",
     "agents / goals / intents / capabilities / audit statements",
@@ -197,13 +196,13 @@
       "note": "Host-only feature: map literals and map indexing."
     },
     {
-      "name": "host_only_try",
-      "file": "fixtures/divergent/host_only_try.bru",
-      "area": "host-only tracking",
-      "agreement": "divergent",
+      "name": "try_fallback",
+      "file": "fixtures/try_fallback.bru",
+      "area": "try/fallback",
+      "agreement": "same",
       "host": { "status": "done", "output": "caught" },
-      "bruh0": { "status": "error", "output_contains": "undefined variable: try" },
-      "note": "Host-only feature: try/fallback. bruh0 has no try statement; bru_run itself is written with bruh0's own fallback mechanism inside bruh0.bru."
+      "bruh0": { "status": "done", "output": "caught" },
+      "note": "Was host-only until bruh0 learned try (proposal section 3). bruh0 catches through the host's own try inside exec_stmt, binds err as a string in the fallback scope only, and lets break/continue pass through to the enclosing loop. Known non-fixture divergences, recorded honestly: the host leaks err after the try while bruh0 removes it per the proposal; the host parser rejects 'let try = ...' while bruh0 treats try contextually; host-raised error line numbers in err refer to bruh0.bru's own lines."
     },
     {
       "name": "host_only_sort_range",

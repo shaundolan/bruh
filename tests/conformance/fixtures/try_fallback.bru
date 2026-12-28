@@ -1,0 +1,12 @@
+# SHARED: try/fallback (proposal section 3).
+# Was host-only until bruh0 learned try. bruh0 catches through the
+# host's own try (every bruh0 function body executes on the host),
+# binds err as a string visible in the fallback scope only, and lets
+# break/continue pass through the try to the enclosing loop. The
+# fallback never re-runs the failed effects - it receives a message,
+# not a resumable state.
+try {
+    error("boom")
+} fallback {
+    print("caught")
+}

@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Structured goal runner (queue item 04): `bruh.runner.run_goal_structured`
+  - exported from `bruh/__init__.py` - runs one goal and returns a typed
+  JSON-serializable value (`null` distinct from `"null"`, functions rejected
+  with their declaration line), a diagnostic with a stable code plus
+  phase/line/goal/attempt/next action, ordered events with per-run sequence
+  numbers (goal start/finish, capability call start/finish, denials,
+  fallbacks, budget stops), units consumed and remaining, and independent
+  event/output/audit snapshots. A host-owned budget is shared by nested
+  functions, loops, imports and higher-order calls, bounding output and
+  checking `range` size before allocation; budget exhaustion is not
+  recoverable by bruh `try/fallback`. The legacy `run_goal` completion
+  string is unchanged. Runtime counters are charged between bruh operations
+  and cannot interrupt an arbitrary blocking host callback.
 - Source-only inspection before anything runs (queue item 03):
   `bruh.analysis.inspect_source(source)` - exported from `bruh/__init__.py` -
   walks the tuple AST and reports agents, intents, functions, goals, declared

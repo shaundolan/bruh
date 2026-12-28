@@ -113,10 +113,10 @@ In this sketch, require is a hard input check. An assumption is a testable predi
 
 ### 04 • Give goals observable results and limits
 
-- [ ] Create a structured goal runner alongside run_goal. Preserve the old completion string for existing callers. Return a typed value in the new interface, keeping null distinct from "null". Define serializable values recursively. Reject functions and unsupported values with a location.
-- [ ] Add stable diagnostic codes alongside readable messages. Include phase, file, line, goal, attempt and a specific next action when known. Record ordered start and finish events for goals and capability calls, denials, fallbacks and budget stops. Use per-run sequence numbers. Return independent event snapshots and omit raw private data by default.
-- [ ] Introduce host-owned limits shared by nested functions, loops, imports and higher-order calls. Charge statements and expression visits, including loop condition checks. Bound output and check range size before allocation. Keep budget termination outside ordinary fallback recovery. Expose units consumed and remaining.
-- [ ] Test an empty loop, recursion, repeated fallback, large range, failed capability and successful recovery. Ensure exactly one terminal event per started operation. A recovered failure must be visible even when the caller ultimately succeeds.
+- [x] Create a structured goal runner alongside run_goal. Preserve the old completion string for existing callers. Return a typed value in the new interface, keeping null distinct from "null". Define serializable values recursively. Reject functions and unsupported values with a location.
+- [x] Add stable diagnostic codes alongside readable messages. Include phase, file, line, goal, attempt and a specific next action when known. Record ordered start and finish events for goals and capability calls, denials, fallbacks and budget stops. Use per-run sequence numbers. Return independent event snapshots and omit raw private data by default.
+- [x] Introduce host-owned limits shared by nested functions, loops, imports and higher-order calls. Charge statements and expression visits, including loop condition checks. Bound output and check range size before allocation. Keep budget termination outside ordinary fallback recovery. Expose units consumed and remaining.
+- [x] Test an empty loop, recursion, repeated fallback, large range, failed capability and successful recovery. Ensure exactly one terminal event per started operation. A recovered failure must be visible even when the caller ultimately succeeds.
 
 **Exit**: a goal returning 42 yields a number, consumes a reproducible allowance and has matching start/end events. Legacy goal and calculator clients stay green. State clearly that runtime counters cannot interrupt an arbitrary blocking host callback.
 

@@ -4,6 +4,44 @@ Concise notes required by the post-v0.3 brief: completed item, files changed,
 exact checks and results, assumption challenged, unresolved issue, smallest
 next runnable experiment. New entries are prepended.
 
+## Item 04 - Observable results and limits (2026-12-28)
+
+- **Completed:** queue item 04. New `bruh/runner.py` with
+  `run_goal_structured(source, goal, budget_units, output_limit, ...)`
+  (plus `StructuredRun`, `BudgetExhausted`, `ResultNotSerializable`),
+  exported from `bruh/__init__.py`. Typed recursive serialization with
+  null/"null" distinction and function rejection at declaration line;
+  stable diagnostic codes with phase/line/goal/attempt/next; ordered
+  events with per-run seq numbers (goal_start/goal_finish, capability
+  call start/finish, capability_denied, fallback, budget_stop); independent
+  snapshots; host-owned budget charged per statement and expression visit
+  shared by nested calls, loops, imports and HOFs; bounded print output;
+  range size checked before allocation; BudgetExhausted is deliberately not
+  a BruhError so bruh try/fallback cannot swallow it. Legacy `run_goal`
+  untouched.
+- **Files changed:** bruh/runner.py (new), bruh/__init__.py,
+  tests/test_bruh.py (+17 TestStructuredRunner tests), README.md,
+  CHANGELOG.md, docs/agent-roadmap.md, docs/session-notes.md.
+- **Checks and results:** `python -W default tests\test_bruh.py` ->
+  Ran 134 tests OK, zero warnings; `python -m unittest discover -s tests -p
+  "test_*.py"` -> 134 OK; `python -m bruh.repl run examples\assistant.bru
+  --goal compute` -> 150 + "goal 'compute' completed";
+  `python selfhost\run.py selfhost\demo.bru` -> fib(10) = 55; protocol
+  probe eval let x = 6 / x * 7 -> "null" then "42". Probe run confirmed
+  budget stop escapes try-fallback, range(0, 1e9) rejected in <0.05s,
+  recovered failure emits a fallback event on an otherwise successful run.
+- **Assumption challenged:** that a budget stop could be treated as an
+  ordinary recoverable error. It cannot: recovery would silently defeat
+  the limit, so BudgetExhausted bypasses BruhError handling entirely.
+- **Unresolved issue:** counters are charged between bruh operations, so a
+  capability that blocks inside the host is not interruptible; documented
+  in runner docstring and README rather than fixed.
+- **Smallest next runnable experiment:** item 05 - a tiny
+  bruh/experiments.py manifest that runs one sum-candidate against a
+  one-row fixture and one group-candidate against the duplicate-A fixture,
+  recording predicted assumption, observed value and check verdict
+  separately before any grammar work.
+
 ## Item 03 - Inspect before running (2026-12-28)
 
 - **Completed:** queue item 03. New `bruh/analysis.py` with

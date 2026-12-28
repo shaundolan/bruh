@@ -10,7 +10,7 @@ and a JSON protocol for machine orchestration.
 
 Everything here actually runs: lexer, recursive-descent parser, tree-walking
 interpreter, capability registry, REPL, agent protocol server, a self-hosted
-interpreter written in bruh, and a 117-test suite. No placeholders.
+interpreter written in bruh, and a 134-test suite. No placeholders.
 
 ```
 bruh> let x = 6
@@ -300,6 +300,36 @@ print(interp.describe())            # JSON-ready dict
 interp.run_goal("compute")
 ```
 
+There is also a structured goal runner alongside `run_goal` (queue item 04).
+It leaves the legacy completion string untouched for existing callers and
+adds, for hosts that need more:
+
+```python
+from bruh import run_goal_structured
+
+result = run_goal_structured(source, "compute", budget_units=10000)
+if result["ok"]:
+    print(result["value"], result["value_type"])  # typed, e.g. 150 number
+else:
+    diag = result["diagnostic"]
+    print(diag["code"], diag["phase"], diag["line"], diag["next"])
+```
+
+The result carries a typed JSON-serializable value (`null` is distinct from
+`"null"`; functions are rejected with their declaration line), a diagnostic
+with a stable code plus phase, line, goal, attempt and next action, ordered
+events with per-run sequence numbers (`goal_start`/`goal_finish`,
+`capability_call` start/finish, `capability_denied`, `fallback`,
+`budget_stop`), units consumed and remaining, and independent event, output
+and audit snapshots. The budget is host-owned and shared across nested
+functions, loops, imports and higher-order calls: every statement and
+expression visit is charged (loop conditions included), `print` output is
+bounded and `range` size is checked before allocation. Budget exhaustion is
+deliberately **not** recoverable by a bruh `try/fallback`, so a runaway loop
+stops the run instead of being swallowed. Honest limitation: the counters
+are charged between bruh operations, so they cannot interrupt an arbitrary
+blocking host callback (for example a capability that blocks in the host).
+
 ## Project layout
 
 ```
@@ -310,7 +340,7 @@ bruh/
   capabilities.py   default offline-safe capability registry
   repl.py           CLI: run files / goals, interactive REPL, agent protocol
 tests/
-  test_bruh.py      117 tests: lexer, parser, semantics, agentic features, protocol,
+  test_bruh.py      134 tests: lexer, parser, semantics, agentic features, protocol,
                     calculator apps, thick client, web bridge, self-hosting
 examples/
   assistant.bru     agent + intents + capabilities + goals + maps + audit

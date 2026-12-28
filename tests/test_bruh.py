@@ -1327,5 +1327,219 @@ class TestSelfHosted(unittest.TestCase):
         self.assertIn("fib(10) = 55", proc.stdout)
 
 
+class TestStructuredRunner(unittest.TestCase):
+    """Item 04: structured goal runner with typed results, limits and events."""
+
+    def run_structured(self, source, goal, **kwargs):
+        from bruh import run_goal_structured
+        return run_goal_structured(source, goal, **kwargs)
+
+    def test_goal_result_is_typed_number(self):
+        r = self.run_structured('goal "answer" { return 42 }', 'answer')
+        self.assertTrue(r['ok'])
+        self.assertEqual(r['value'], 42)
+        self.assertEqual(r['value_type'], 'number')
+        self.assertIsNone(r['diagnostic'])
+
+    def test_null_distinct_from_string(self):
+        a = self.run_structured('goal "n" { return null }', 'n')
+        b = self.run_structured('goal "s" { return "null" }', 's')
+        self.assertIsNone(a['value'])
+        self.assertEqual(a['value_type'], 'null')
+        self.assertEqual(b['value'], 'null')
+        self.assertEqual(b['value_type'], 'string')
+
+    def test_serializable_values_recursive(self):
+        src = '''
+        goal "data" {
+            return {"total": 2000, "ids": ["A", "B"], "flag": true}
+        }
+        '''
+        r = self.run_structured(src, 'data')
+        self.assertTrue(r['ok'])
+        self.assertEqual(r['value_type'], 'map')
+        self.assertEqual(r['value']['total'], 2000)
+        self.assertEqual(r['value']['ids'], ["A", "B"])
+        self.assertIs(r['value']['flag'], True)
+
+    def test_function_return_rejected_with_location(self):
+        src = 'fn helper() { return 1 }\ngoal "f" { return helper }'
+        r = self.run_structured(src, 'f')
+        self.assertFalse(r['ok'])
+        diag = r['diagnostic']
+        self.assertEqual(diag['code'], 'unserializable_result')
+        self.assertIn('helper', diag['message'])
+        self.assertEqual(diag['line'], 1)  # declaration site of helper
+        self.assertIn('next', diag)
+
+    def test_parse_error_diagnostic(self):
+        r = self.run_structured('goal "bad" { let = }', 'bad')
+        self.assertFalse(r['ok'])
+        diag = r['diagnostic']
+        self.assertEqual(diag['code'], 'parse_error')
+        self.assertEqual(diag['phase'], 'parse')
+        self.assertEqual(diag['goal'], 'bad')
+        self.assertTrue(diag['line'] >= 1)
+        self.assertTrue(diag['next'])
+        self.assertEqual(r['events'], [])
+
+    def test_no_such_goal_has_no_start_event(self):
+        r = self.run_structured('goal "a" { return 1 }', 'missing')
+        self.assertFalse(r['ok'])
+        self.assertEqual(r['diagnostic']['code'], 'no_such_goal')
+        self.assertEqual([e['event'] for e in r['events']], [])
+
+    def test_goal_error_diagnostic_and_single_terminal_event(self):
+        r = self.run_structured('goal "boom" { return error("kaboom") }', 'boom')
+        self.assertFalse(r['ok'])
+        self.assertEqual(r['diagnostic']['code'], 'goal_error')
+        self.assertEqual(r['diagnostic']['phase'], 'goal')
+        names = [e['event'] for e in r['events']]
+        self.assertEqual(names, ['goal_start', 'goal_finish'])
+        self.assertEqual(r['events'][-1]['status'], 'error')
+
+    def test_event_sequence_numbers_and_snapshot_independence(self):
+        r = self.run_structured('goal "a" { return 1 }', 'a')
+        seqs = [e['seq'] for e in r['events']]
+        self.assertEqual(seqs, sorted(seqs))
+        self.assertEqual(seqs, list(range(1, len(seqs) + 1)))
+        # tampering with the returned copy cannot corrupt internal state
+        r['events'].append({"seq": 999, "event": "tamper"})
+        from bruh import StructuredRun
+        interp = StructuredRun()
+        first = interp.events_snapshot()
+        second = interp.events_snapshot()
+        self.assertIsNot(first, second)
+
+    def test_capability_denied_event(self):
+        src = 'capability missing_op\ngoal "cap" { return missing_op(1) }'
+        r = self.run_structured(src, 'cap', capability_registry={})
+        self.assertFalse(r['ok'])
+        self.assertIn('capability_denied', [e['event'] for e in r['events']])
+        self.assertIn('safety gate', r['diagnostic']['message'])
+
+    def test_capability_call_start_and_finish_events(self):
+        def ok_cap(args, line):
+            return "fine"
+
+        def bad_cap(args, line):
+            raise Exception("kaboom")
+
+        registry = {'ok_op': ok_cap, 'bad_op': bad_cap}
+        r = self.run_structured(
+            'capability ok_op\ngoal "a" { return ok_op() }', 'a',
+            capability_registry=registry)
+        self.assertTrue(r['ok'])
+        self.assertEqual([e['event'] for e in r['events']],
+                         ['goal_start', 'capability_call_start',
+                          'capability_call_finish', 'goal_finish'])
+        self.assertEqual(r['events'][2]['status'], 'ok')
+
+        r = self.run_structured(
+            'capability bad_op\ngoal "b" { return bad_op() }', 'b',
+            capability_registry=registry)
+        self.assertFalse(r['ok'])
+        self.assertEqual(r['diagnostic']['code'], 'goal_error')
+        self.assertEqual(r['events'][-2]['status'], 'error')
+        self.assertEqual(r['events'][-1]['status'], 'error')
+
+    def test_recovered_failure_visible_on_success(self):
+        src = '''
+        goal "recovered" {
+            try {
+                let x = error("boom")
+            } fallback {
+                return 42
+            }
+        }
+        '''
+        r = self.run_structured(src, 'recovered')
+        self.assertTrue(r['ok'])
+        self.assertEqual(r['value'], 42)
+        names = [e['event'] for e in r['events']]
+        self.assertEqual(names, ['goal_start', 'fallback', 'goal_finish'])
+        self.assertIn('boom', r['events'][1]['error'])
+
+    def test_budget_stop_escapes_fallback_recovery(self):
+        src = '''
+        goal "spin" {
+            try {
+                let i = 0
+                while true { let i = i + 1 }
+            } fallback {
+                return "recovered"
+            }
+        }
+        '''
+        r = self.run_structured(src, 'spin', budget_units=200)
+        self.assertFalse(r['ok'])
+        self.assertEqual(r['diagnostic']['code'], 'budget_exhausted')
+        names = [e['event'] for e in r['events']]
+        self.assertEqual(names, ['goal_start', 'budget_stop', 'goal_finish'])
+        self.assertEqual(r['events'][-1]['status'], 'budget_exhausted')
+
+    def test_budget_is_reproducible_and_shared(self):
+        src = '''
+        fn triple(x) { return x * 3 }
+        goal "a" {
+            let total = 0
+            for n in [1, 2, 3] { total = total + triple(n) }
+            return total
+        }
+        '''
+        r1 = self.run_structured(src, 'a')
+        r2 = self.run_structured(src, 'a')
+        self.assertEqual(r1['budget'], r2['budget'])
+        self.assertGreater(r1['budget']['used'], 0)
+        self.assertEqual(
+            r1['budget']['remaining'],
+            r1['budget']['limit'] - r1['budget']['used'])
+        self.assertEqual(r1['value'], 18)
+
+    def test_output_limit_bounds_prints(self):
+        import contextlib
+        import io
+        src = '''
+        goal "loud" {
+            let i = 0
+            while i < 100 { print("x") let i = i + 1 }
+            return 0
+        }
+        '''
+        with contextlib.redirect_stdout(io.StringIO()):
+            r = self.run_structured(src, 'loud', output_limit=3)
+        self.assertFalse(r['ok'])
+        self.assertEqual(r['diagnostic']['code'], 'output_limit')
+        self.assertEqual(len(r['output']), 3)
+
+    def test_large_range_rejected_before_allocation(self):
+        import time
+        src = 'goal "big" { let x = range(0, 1000000000) return 0 }'
+        t0 = time.time()
+        r = self.run_structured(src, 'big', budget_units=100)
+        elapsed = time.time() - t0
+        self.assertFalse(r['ok'])
+        self.assertEqual(r['diagnostic']['code'], 'range_too_large')
+        self.assertLess(elapsed, 5.0)
+
+    def test_empty_loop_and_recursion_consume_budget(self):
+        r = self.run_structured('goal "e" { let i = 0 while false { let i = i + 1 } return i }', 'e')
+        self.assertTrue(r['ok'])
+        self.assertEqual(r['value'], 0)
+        src = '''
+        fn fib(n) { if n < 2 { return n } return fib(n - 1) + fib(n - 2) }
+        goal "f" { return fib(10) }
+        '''
+        r = self.run_structured(src, 'f')
+        self.assertTrue(r['ok'])
+        self.assertEqual(r['value'], 55)
+        self.assertGreater(r['budget']['used'], 100)
+
+    def test_legacy_run_goal_completion_string_unchanged(self):
+        interp = Interpreter(default_registry())
+        interp.run_source('goal "legacy" { return 42 }')
+        self.assertEqual(interp.run_goal('legacy'), "goal 'legacy' completed")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

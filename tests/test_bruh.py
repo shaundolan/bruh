@@ -1036,6 +1036,36 @@ class TestSourceInspection(unittest.TestCase):
         self.assertEqual(r[3]["result"], [])
         self.assertEqual(r[4]["result"], "2")
 
+    def test_try_fallback_expression_is_not_a_block(self):
+        """A fallback expression must not be walked as a statement block;
+        doing so raised TypeError during inspection."""
+        report = inspect_source('goal "g" { try { 1 / 0 } fallback 42 }',
+                                base_dir=None)
+        self.assertEqual([g["name"] for g in report["goals"]], ["g"])
+
+    def test_fallback_block_calls_are_listed(self):
+        report = inspect_source(
+            'capability risky\ngoal "g" { try { risky() } fallback { '
+            'print("recovered") return 0 } }', base_dir=None)
+        self.assertIn("print", [c["name"] for c in report["calls"]])
+
+    def test_agent_body_runs_at_load_and_counts_as_top_level(self):
+        """Agent bodies execute at load time, so their actions belong in
+        top_level_actions, not deferred."""
+        report = inspect_source('agent A { intent "i" print("loading") }',
+                                base_dir=None)
+        self.assertIn("print",
+                      [a["name"] for a in report["top_level_actions"]
+                       if a["kind"] == "call"])
+
+    def test_capability_and_function_in_guarded_fallback_are_declared(self):
+        report = inspect_source(
+            'try { risky_call() } fallback { capability safe_op '
+            'fn helper() { return 1 } }', base_dir=None)
+        self.assertIn("safe_op",
+                      [c["name"] for c in report["declared_capabilities"]])
+        self.assertIn("helper", [f["name"] for f in report["functions"]])
+
 
 class TestCalculatorApps(unittest.TestCase):
     """The calculator demos prove the template: one bruh engine, driven by
@@ -1540,6 +1570,18 @@ class TestStructuredRunner(unittest.TestCase):
         interp.run_source('goal "legacy" { return 42 }')
         self.assertEqual(interp.run_goal('legacy'), "goal 'legacy' completed")
 
+    def test_deep_recursion_returns_structured_result(self):
+        """A runaway recursion must not escape as RecursionError; the goal
+        gets exactly one terminal event and a located diagnostic."""
+        src = ('fn loop(n) { return loop(n + 1) }\n'
+               'goal "deep" { return loop(0) }')
+        r = self.run_structured(src, 'deep')
+        self.assertFalse(r['ok'])
+        self.assertEqual(r['diagnostic']['code'], 'recursion_exhausted')
+        self.assertEqual(r['diagnostic']['phase'], 'goal')
+        names = [e['event'] for e in r['events']]
+        self.assertEqual(names.count('goal_finish'), 1)
+
 
 class TestExperimentRunner(unittest.TestCase):
     """Queue item 05: manifest-driven candidate experiments with fixed
@@ -1641,6 +1683,25 @@ fn total_by_id(rows) {
             self.assertIsNotNone(rec["evidence"]["cost"])
         self.assertEqual(r["cost"]["attempts_used"], 2)
         self.assertEqual(r["effect_proposal"], {"op": "remember"})
+
+    def test_runaway_candidate_is_blocked_and_search_continues(self):
+        """Recursion in one candidate must not abort the whole experiment:
+        it is recorded as blocked and the search moves on."""
+        source = self.EXP_SOURCE + '''
+fn runaway(rows) {
+    return runaway(rows)
+}
+'''
+        cands = [self.cand("runaway", "runaway"),
+                 self.cand("group by id", "total_by_id")]
+        r = self.run_exp(source, cands, self.DUP_A)
+        self.assertEqual(len(r["attempts"]), 2)
+        first, second = r["attempts"]
+        self.assertEqual(first["status"], "blocked")
+        self.assertEqual(first["error_code"], "recursion_exhausted")
+        self.assertEqual(second["status"], "verified")
+        self.assertEqual(second["value"], 2000)
+        self.assertTrue(r["verified"])
 
     def test_wrong_constant_cannot_pass_the_fixtures(self):
         source = 'fn const_two_thousand(rows) { return 2000 }'
@@ -2173,14 +2234,19 @@ class TestResumeExperiment(unittest.TestCase):
             self.assertTrue(res["reasons"])
             self.assertTrue(res["restart"], "a restart path must be offered")
 
-    def test_zero_remaining_allows_no_new_attempts(self):
+    def test_spent_run_is_terminal_not_silently_resumable(self):
         cp = self.stage_a(self.manifest(limit=1))
         self.assertEqual(cp["budget"]["attempts_remaining"], 0)
+        # A spent run with no verified result is a terminal state: the
+        # checkpoint hands the decision to a human instead of pretending
+        # resume could do anything.
+        self.assertEqual(cp["pending_action"], "ask_human")
+        self.assertTrue(cp["problem"])
         res = self.resume(cp)
-        self.assertTrue(res["ok"])
-        self.assertEqual(len(res["report"]["attempts"]), 1)
-        self.assertFalse(res["report"]["verified"])
-        self.assertEqual(res["report"]["outcome"], "rejected")
+        self.assertFalse(res["ok"])
+        self.assertIsNone(res["report"])
+        self.assertTrue(any("spent" in r for r in res["reasons"]),
+                        res["reasons"])
 
     def test_ask_human_checkpoint_is_not_resumable(self):
         cp = self.stage_a()
@@ -2200,6 +2266,96 @@ class TestResumeExperiment(unittest.TestCase):
         with self.assertRaises(ExperimentError):
             resume_experiment(cp, self.EXP_SOURCE, self.DUP_A,
                               "not-callable")
+
+    def test_resume_checks_input_before_continuing(self):
+        cp = self.stage_a()
+        calls = []
+
+        def rejecting_validator(rows):
+            calls.append(rows)
+            return "row cents must be a non-negative integer"
+
+        res = self.resume(cp, input_validator=rejecting_validator)
+        self.assertEqual(len(calls), 1,
+                         "the host validator must run on resume")
+        self.assertFalse(res["ok"])
+        report = res["report"] or {}
+        self.assertFalse(report.get("verified"))
+        self.assertIsNone(report.get("effect_proposal"))
+        self.assertTrue(any("invalid_input" in r for r in res["reasons"]),
+                        res["reasons"])
+
+    def test_resume_checks_input_before_commit(self):
+        from bruh.experiments import run_experiment
+        from bruh.checkpoints import make_checkpoint, resume_experiment
+        manifest = self.manifest()
+        report = run_experiment(self.EXP_SOURCE, manifest, self.DUP_A,
+                                self.invoice_oracle)
+        cp = make_checkpoint("commit-screen", self.EXP_SOURCE, self.DUP_A,
+                             manifest, report)
+        calls = []
+
+        def rejecting_validator(rows):
+            calls.append(rows)
+            return "row cents must be a non-negative integer"
+
+        res = resume_experiment(cp, self.EXP_SOURCE, self.DUP_A,
+                                self.invoice_oracle,
+                                input_validator=rejecting_validator)
+        self.assertEqual(len(calls), 1,
+                         "the commit recheck path must screen first too")
+        self.assertFalse(res["ok"])
+        report = res["report"] or {}
+        self.assertFalse(report.get("verified"))
+        self.assertIsNone(report.get("effect_proposal"))
+
+    def test_resume_conflict_check_blocks_continue(self):
+        cp = self.stage_a()
+
+        def asking(rows):
+            return "which A record governs?"
+
+        res = self.resume(cp, conflict_check=asking)
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("governs" in r for r in res["reasons"]),
+                        res["reasons"])
+        report = res["report"] or {}
+        self.assertIsNone(report.get("effect_proposal"))
+
+    def test_allowance_must_agree_with_manifest(self):
+        cp = self.stage_a(self.manifest(limit=1))
+        # Tampered budget claims a wider allowance than the manifest: the
+        # manifest governs and resume must refuse, never over-run.
+        cp["budget"].update({"attempt_limit": 2, "attempts_remaining": 1})
+        res = self.resume(cp)
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("manifest" in r for r in res["reasons"]),
+                        res["reasons"])
+
+    def test_reverified_report_can_be_checkpointed_again(self):
+        from bruh.experiments import run_experiment
+        from bruh.checkpoints import (make_checkpoint, validate_checkpoint,
+                                      resume_experiment)
+        manifest = self.manifest()
+        report = run_experiment(self.EXP_SOURCE, manifest, self.DUP_A,
+                                self.invoice_oracle)
+        cp = make_checkpoint("rt-1", self.EXP_SOURCE, self.DUP_A, manifest,
+                             report)
+        res = resume_experiment(cp, self.EXP_SOURCE, self.DUP_A,
+                                self.invoice_oracle,
+                                input_validator=self.invoice_validator)
+        self.assertTrue(res["ok"], res["reasons"])
+        resumed = res["report"]
+        # The commit recheck is verification, not a new strategy attempt.
+        self.assertEqual(len(resumed["attempts"]), 2)
+        self.assertEqual(len(resumed["verification"]), 1)
+        again = make_checkpoint("rt-2", self.EXP_SOURCE, self.DUP_A,
+                                manifest, resumed)
+        self.assertEqual(
+            validate_checkpoint(again, source=self.EXP_SOURCE,
+                                fixture=self.DUP_A),
+            [], "a reverified report must round-trip through a new "
+                "checkpoint cleanly")
 
 
 class TestConflictAndStopAfter(unittest.TestCase):

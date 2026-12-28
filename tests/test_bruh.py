@@ -3159,6 +3159,65 @@ fn spiral(n) {
             ["belief"])
 
 
+class TestExampleReconcile(unittest.TestCase):
+    """End-to-end regressions for the shipped demo driver (queue item 13).
+
+    Queue 12 broke the flagship replay while every unit test stayed
+    green, because no test ran the driver against the committed
+    artifacts. These regressions run only the read-only commands and
+    prove the committed state files are untouched.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        import os
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        path = os.path.join(repo, "examples", "reconcile", "driver.py")
+        spec = importlib.util.spec_from_file_location("reconcile_driver",
+                                                      path)
+        cls.driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.driver)
+
+    def fingerprints(self):
+        import hashlib
+        import os
+        out = []
+        for name in ("checkpoint.json", "receipts.db"):
+            path = os.path.join(self.driver.HERE, name)
+            if os.path.exists(path):
+                with open(path, "rb") as handle:
+                    out.append(hashlib.sha256(handle.read()).hexdigest())
+            else:
+                out.append(None)
+        return tuple(out)
+
+    def run_command(self, name):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            status = getattr(self.driver, name)()
+        return status, buf.getvalue()
+
+    def test_replay_runs_clean_and_reports_tolerated_fields(self):
+        before = self.fingerprints()
+        status, out = self.run_command("command_replay")
+        self.assertEqual(status, 0)
+        self.assertIn("differences vs checkpoint: none", out)
+        self.assertIn("tolerated, not hidden", out)
+        self.assertIn("receipt store touched: False", out)
+        self.assertEqual(before, self.fingerprints())
+
+    def test_conflict_reports_unresolved_without_writes(self):
+        before = self.fingerprints()
+        status, out = self.run_command("command_conflict")
+        self.assertEqual(status, 0)
+        self.assertIn("outcome: unresolved", out)
+        self.assertNotIn("STORE CHANGED", out)
+        self.assertEqual(before, self.fingerprints())
+
+
 class TestCheckpoints(unittest.TestCase):
     """Versioned JSON checkpoints: content-addressed claims (queue item 06)."""
 

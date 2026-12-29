@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Native stage-two toolchain (queue 18, increment 2): `selfhost/compile0.bru` compiles a bruh subset to a textual stack-machine IR, and `selfhost/irrun0.bru` executes that IR with flat frame lists - no bruh-level recursion for compiled calls. Both run inside the bruh0 bootstrap on the native VM. New `native/test_compile0.py` pins the gold IR for `print(6 * 7)`, the fn IR layout with an `@__entry` entry label, a compile-error case, and a nine-fixture round-trip against the host oracle including `fib(12)` -> 144; five tests pass in about 0.3 s. Documented host meta-circular scaling: the host path takes minutes where the native VM takes fractions of a second (`fib(6)`: 81 s host vs instant native), measured evidence for the native-runtime objective. Known limitations stated: only `"false"` is falsy, fn-after-toplevel fall-through, host number semantics via `num`/`str`.
 - Native stage-two bootstrap (queue 18, increment 1): `bruh0.bru`,
   the bruh-written interpreter, now loads into the native VM through
   the agent protocol and matches the Python host oracle on the

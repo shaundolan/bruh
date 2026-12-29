@@ -1,0 +1,408 @@
+# irrun0.bru -- queue 18, increment 2: the IR interpreter, written in bruh.
+#
+# This file is bruh source. It is loaded into bruh0 (the stage-two
+# bootstrap interpreter) exactly the way compile0.bru is, and it
+# executes the textual stack-machine IR that compile0.bru emits:
+#
+#   bru_run(<irrun0.bru text> + "\nir_run(" + <ir text> + ")")
+#
+# One instruction per line. Instructions:
+#   pushi <int>     push a number (converted with the num builtin)
+#   pushs <escaped> push a string (ir_unescape: \s \\ \" \n)
+#   pushb true|false
+#   pushn           push null (ir_null: a fn without return)
+#   add sub mul div mod neg
+#   eq ne lt le gt ge   (results are the strings "true"/"false")
+#   len strf print pop
+#   store <name>    pop a value into the top frame (or globals)
+#   load <name>     push a variable from the top frame (or globals)
+#   call @name <argc>
+#   jmp <label> jf <label> lbl <label> [params...] ret
+#
+# Function labels carry their parameter names ("lbl @fib n"), so a
+# call can bind popped arguments to parameters without any eval: the
+# operands of the target's lbl line ARE the parameter list.
+#
+# State threading: bruh0 functions cannot mutate outer state (an
+# assignment inside a function creates a local), so ALL interpreter
+# state (stack, globals, call frames, ip) lives as locals of ir_run
+# and is reassigned in the main loop. There is no recursion here: a
+# compiled program's calls become call-frame entries, not bruh-level
+# calls, so fib(12) runs in constant bruh-stack depth.
+#
+# Call frames: three parallel flat lists. FR_RET[k] is the return
+# address, FR_FLEN[k] the variable count, and frame k's [name, value]
+# pairs live in FR_DATA at offset 2*(flen_0 + ... + flen_{k-1}).
+#
+# Limitations, probed and explicit rather than hidden:
+#   - jf treats ONLY the string "false" as falsy. There is no truthy
+#     coercion of numbers or empty strings, because bruh0 has no
+#     boolean type to coerce through; compiled fixtures use bool
+#     conditions from comparisons.
+#   - Values are host numbers or host strings; mixing them in + is an
+#     error by design ("use str() to convert"). irrun0 relies on that:
+#     num() converts IR text to numbers, strf uses the str builtin.
+#   - Runtime failures call error(...), which propagates to bru_run's
+#     fallback: it prints "Error: ..." and returns "error".
+#   - Nested-list indexing (a[i][j]) is unsupported in bruh0, so this
+#     file never chains an index; every intermediate is let-bound.
+#   - Execution starts at the "lbl @__entry" label that compile0
+#     emits before the first top-level statement, so fn bodies
+#     (emitted first, in source order) are never entered by
+#     fall-through. A fn defined after top-level code could still be
+#     fallen into; the convention is fns first (known limitation).
+
+fn ir_null() {
+  let x = 0
+}
+
+fn ir_front(l, k) {
+  # the first k elements of l, as a new list
+  let out = []
+  let i = 0
+  while i < k {
+    out = out + [l[i]]
+    i = i + 1
+  }
+  return out
+}
+
+fn ir_setidx(l, k, v) {
+  # l with element k replaced by v
+  let out = []
+  let i = 0
+  while i < len(l) {
+    if i == k {
+      out = out + [v]
+    } else {
+      out = out + [l[i]]
+    }
+    i = i + 1
+  }
+  return out
+}
+
+fn ir_split(text) {
+  # split on newline characters, char by char
+  let lines = []
+  let cur = ""
+  let i = 0
+  while i < len(text) {
+    let c = text[i]
+    if c == "\n" {
+      lines = lines + [cur]
+      cur = ""
+    } else {
+      cur = cur + c
+    }
+    i = i + 1
+  }
+  lines = lines + [cur]
+  return lines
+}
+
+fn ir_ops(line) {
+  # split on spaces; escaping in the IR guarantees operands hold none
+  let out = []
+  let cur = ""
+  let i = 0
+  while i < len(line) {
+    let c = line[i]
+    if c == " " {
+      out = out + [cur]
+      cur = ""
+    } else {
+      cur = cur + c
+    }
+    i = i + 1
+  }
+  out = out + [cur]
+  return out
+}
+
+fn ir_unescape(s) {
+  # \s -> space, \\ -> backslash, \" -> quote, \n -> newline
+  let out = ""
+  let i = 0
+  while i < len(s) {
+    let c = s[i]
+    if c == "\\" {
+      let d = s[i + 1]
+      if d == "s" {
+        out = out + " "
+      } else if d == "\\" {
+        out = out + "\\"
+      } else if d == "\"" {
+        out = out + "\""
+      } else if d == "n" {
+        out = out + "\n"
+      } else {
+        out = out + c
+        out = out + d
+      }
+      i = i + 2
+    } else {
+      out = out + c
+      i = i + 1
+    }
+  }
+  return out
+}
+
+fn ir_startsWith(s, pre) {
+  let i = 0
+  while i < len(pre) {
+    if i >= len(s) { return false }
+    if s[i] != pre[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+fn ir_lookup(names, vals, key) {
+  # scan from the end; returns -1 when absent
+  let i = len(names) - 1
+  while i >= 0 {
+    if names[i] == key { return vals[i] }
+    i = i - 1
+  }
+  return -1
+}
+
+fn ir_frame_off(FLEN, k) {
+  # byte-free offset computation: 2 * sum of previous frame sizes
+  let off = 0
+  let i = 0
+  while i < k {
+    off = off + 2 * FLEN[i]
+    i = i + 1
+  }
+  return off
+}
+
+fn ir_run(text) {
+  let lines = ir_split(text)
+  let LN = []
+  let LL = []
+  let i = 0
+  while i < len(lines) {
+    let line = lines[i]
+    if ir_startsWith(line, "lbl ") {
+      let o = ir_ops(line)
+      LN = LN + [o[1]]
+      LL = LL + [i]
+    }
+    i = i + 1
+  }
+
+  let ip = 0
+  let entry = ir_lookup(LN, LL, "@__entry")
+  if entry >= 0 { ip = entry }
+  let st = []
+  let vars = []
+  let FR_RET = []
+  let FR_FLEN = []
+  let FR_DATA = []
+
+  while ip < len(lines) {
+    let stepped = true
+    let ops = ir_ops(lines[ip])
+    let op = ops[0]
+
+    if op == "pushi" {
+      st = st + [num(ops[1])]
+    } else if op == "pushs" {
+      st = st + [ir_unescape(ops[1])]
+    } else if op == "pushb" {
+      st = st + [ops[1]]
+    } else if op == "pushn" {
+      st = st + [ir_null()]
+    } else if op == "add"  or  op == "sub"  or  op == "mul"  or  op == "div"  or  op == "mod" {
+      let n = len(st)
+      if n < 2 { error("ir: stack underflow at " + op) }
+      let b = st[n - 1]
+      let a = st[n - 2]
+      st = ir_front(st, n - 2)
+      let r = ir_null()
+      if op == "add" { r = a + b }
+      if op == "sub" { r = a - b }
+      if op == "mul" { r = a * b }
+      if op == "div" { r = a / b }
+      if op == "mod" { r = a % b }
+      st = st + [r]
+    } else if op == "neg" {
+      let n = len(st)
+      if n < 1 { error("ir: stack underflow at neg") }
+      let a = st[n - 1]
+      st = ir_front(st, n - 1)
+      st = st + [0 - a]
+    } else if op == "eq"  or  op == "ne"  or  op == "lt"  or  op == "le"  or  op == "gt"  or  op == "ge" {
+      let n = len(st)
+      if n < 2 { error("ir: stack underflow at " + op) }
+      let b = st[n - 1]
+      let a = st[n - 2]
+      st = ir_front(st, n - 2)
+      let r = "false"
+      if op == "eq" { if a == b { r = "true" } }
+      if op == "ne" { if a != b { r = "true" } }
+      if op == "lt" { if a < b { r = "true" } }
+      if op == "le" { if a <= b { r = "true" } }
+      if op == "gt" { if a > b { r = "true" } }
+      if op == "ge" { if a >= b { r = "true" } }
+      st = st + [r]
+    } else if op == "len" {
+      let n = len(st)
+      if n < 1 { error("ir: stack underflow at len") }
+      let a = st[n - 1]
+      st = ir_front(st, n - 1)
+      st = st + [len(a)]
+    } else if op == "strf" {
+      let n = len(st)
+      if n < 1 { error("ir: stack underflow at strf") }
+      let a = st[n - 1]
+      st = ir_front(st, n - 1)
+      st = st + [str(a)]
+    } else if op == "print" {
+      let n = len(st)
+      if n < 1 { error("ir: stack underflow at print") }
+      let a = st[n - 1]
+      st = ir_front(st, n - 1)
+      print(a)
+    } else if op == "pop" {
+      let n = len(st)
+      if n < 1 { error("ir: stack underflow at pop") }
+      st = ir_front(st, n - 1)
+    } else if op == "store" {
+      let name = ops[1]
+      let n = len(st)
+      if n < 1 { error("ir: stack underflow at store") }
+      let v = st[n - 1]
+      st = ir_front(st, n - 1)
+      let found = false
+      if len(FR_RET) > 0 {
+        let last = len(FR_RET) - 1
+        let flen = FR_FLEN[last]
+        let off = ir_frame_off(FR_FLEN, last)
+        let k = flen - 1
+        while k >= 0  and  found == false {
+          let key = FR_DATA[off + 2 * k]
+          if key == name {
+            found = true
+            FR_DATA = ir_setidx(FR_DATA, off + 2 * k + 1, v)
+          }
+          k = k - 1
+        }
+        if found == false {
+          FR_FLEN = ir_setidx(FR_FLEN, last, flen + 1)
+          FR_DATA = FR_DATA + [name]
+          FR_DATA = FR_DATA + [v]
+        }
+      }
+      if found == false {
+        let gk = len(vars) - 2
+        let hit = false
+        while gk >= 0  and  hit == false {
+          if vars[gk] == name {
+            hit = true
+            vars = ir_setidx(vars, gk + 1, v)
+          }
+          gk = gk - 2
+        }
+        if hit == false {
+          vars = vars + [name]
+          vars = vars + [v]
+        }
+      }
+    } else if op == "load" {
+      let name = ops[1]
+      let found = false
+      if len(FR_RET) > 0 {
+        let last = len(FR_RET) - 1
+        let flen = FR_FLEN[last]
+        let off = ir_frame_off(FR_FLEN, last)
+        let k = flen - 1
+        while k >= 0  and  found == false {
+          let key = FR_DATA[off + 2 * k]
+          if key == name {
+            found = true
+            st = st + [FR_DATA[off + 2 * k + 1]]
+          }
+          k = k - 1
+        }
+      }
+      if found == false {
+        let gk = len(vars) - 2
+        while gk >= 0  and  found == false {
+          if vars[gk] == name {
+            found = true
+            st = st + [vars[gk + 1]]
+          }
+          gk = gk - 2
+        }
+      }
+      if found == false { error("ir: undefined variable " + name) }
+    } else if op == "call" {
+      let target = ir_lookup(LN, LL, ops[1])
+      if target < 0 { error("ir: undefined label " + ops[1]) }
+      let ops2 = ir_ops(lines[target])
+      let argc = num(ops[2])
+      let n = len(st)
+      if n < argc { error("ir: stack underflow at call " + ops[1]) }
+      let pd = []
+      let j = 0
+      while j < argc {
+        let pn = ops2[2 + j]
+        let av = st[n - argc + j]
+        pd = pd + [pn]
+        pd = pd + [av]
+        j = j + 1
+      }
+      FR_RET = FR_RET + [ip + 1]
+      FR_FLEN = FR_FLEN + [argc]
+      FR_DATA = FR_DATA + pd
+      st = ir_front(st, n - argc)
+      ip = target
+      stepped = false
+    } else if op == "ret" {
+      if len(FR_RET) == 0 { return "done" }
+      let n = len(st)
+      let v = ir_null()
+      if n > 0 {
+        v = st[n - 1]
+        st = ir_front(st, n - 1)
+      }
+      let last = len(FR_RET) - 1
+      let retip = FR_RET[last]
+      let flen = FR_FLEN[last]
+      FR_RET = ir_front(FR_RET, last)
+      FR_FLEN = ir_front(FR_FLEN, last)
+      FR_DATA = ir_front(FR_DATA, len(FR_DATA) - 2 * flen)
+      st = st + [v]
+      ip = retip
+      stepped = false
+    } else if op == "jmp" {
+      let target = ir_lookup(LN, LL, ops[1])
+      if target < 0 { error("ir: undefined label " + ops[1]) }
+      ip = target
+      stepped = false
+    } else if op == "jf" {
+      let n = len(st)
+      if n < 1 { error("ir: stack underflow at jf") }
+      let v = st[n - 1]
+      st = ir_front(st, n - 1)
+      if v == "false" {
+        let target = ir_lookup(LN, LL, ops[1])
+        if target < 0 { error("ir: undefined label " + ops[1]) }
+        ip = target
+        stepped = false
+      }
+    } else if op == "lbl" {
+      # labels are resolved statically; nothing to do at runtime
+    } else {
+      error("ir: unknown instruction " + op)
+    }
+
+    if stepped { ip = ip + 1 }
+  }
+  return "done"
+}

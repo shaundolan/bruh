@@ -168,6 +168,87 @@ Queue 18 proper - a compiler written in bruh that compiles itself -
 builds on this bootstrap: the native VM can now execute stage-two
 bruh, which is the platform the compiler will be written for.
 
+### Native stage two (queue 18, increment 2): a compiler written in bruh
+
+The second increment moves one step toward self-hosting: a compiler
+and an IR interpreter written in bruh, executed by the bruh0
+bootstrap itself. Two new files join the toolchain:
+
+- `selfhost/compile0.bru` - `bru_compile(source)` compiles the bruh
+  subset (print/let/if-else/while/fn/assignment/expression-calls,
+  arithmetic, comparison, string ops) to a textual stack-machine IR.
+  One instruction per line: `pushi`, `pushs`, `pushb`, `pushn`, `add`
+  through `mod`, `neg`, `eq`/`ne`/`lt`/`le`/`gt`/`ge`, `len`, `strf`,
+  `print`, `store`, `load`, `call @name argc`, `jmp`, `jf`, `lbl`,
+  `ret`, `pop`. Strings are escaped (`\s`, `\\`, `\"`, `\n`) so the
+  IR stays line-oriented.
+- `selfhost/irrun0.bru` - `ir_run(text)` executes that IR. Labels
+  are pre-resolved into parallel flat lists; call frames are three
+  parallel flat lists (return ip, frame length, parameter data), so
+  compiled calls become frame entries and the bruh-level stack depth
+  stays constant - there is no recursion in irrun0 by construction.
+
+Entry-point design: fn bodies are emitted first in source order, so
+compile0 emits a `lbl @__entry` before the first top-level statement
+and irrun0 starts execution there. Execution never falls into a fn
+body by accident. Known limitation, documented in both file headers:
+a fn *defined after* top-level code could still be fallen into; the
+convention is fns first.
+
+Two parser bugs were found and fixed during round-trip testing and
+are recorded here because they shaped the design:
+
+1. A missing-else `if` jumped to a label that was never emitted (the
+   `jf` target existed only in the with-else branch). Fixed by always
+   emitting both end labels.
+2. Without the `@__entry` label, every program containing a fn failed
+   with an undefined-variable error, because execution started at the
+   first line of the first fn body.
+
+`native/test_compile0.py` (five tests) runs the whole pipeline on the
+native VM: load bruh0, then - because `bru_run` resets state per call
+- each probe is a self-contained source of toolchain text plus the
+  call, inside one `bru_run`. The tests pin the gold IR for
+  `print(6 * 7)` (`lbl @__entry / pushi 6 / pushi 7 / mul / print`),
+  the fn IR shape (`lbl @fib n` before `lbl @__entry`, `call @fib 1`),
+  a compile-error case, and a round-trip of nine fixtures against the
+  Python host oracle - including the full `fib(12)` -> `144`. All
+  five pass in about 0.3 seconds.
+
+Probe findings recorded for honesty (they drove design decisions):
+
+1. The host distinguishes numbers from strings by type: string
+   literals stay strings and arithmetic rejects them, so irrun0
+   converts IR operand text with the `num` builtin; comparisons
+   produce the strings `true`/`false`, and `jf` jumps only on
+   `"false"` - the single falsy value.
+2. Deeply nested expressions hit the host Python recursion limit
+   (RecursionError) under meta-circular execution, because each bruh
+   level consumes multiple host frames. Probes must raise the limit.
+3. Nested list indexing (`t[i][j]`) fails in bruh0 (the same
+   structural-dispatch family as the line-713 bug); probes use
+   let-bound intermediates.
+
+Performance evidence for the native-runtime ambition, measured, not
+asserted: the same toolchain that the native VM runs end to end in
+0.3 seconds takes minutes on the host meta-circular path. Scaling
+probes (deleted with the probe directory) measured host times of
+11.4 s for `fib(4)`, 81.1 s for `fib(6)`, and no completion within
+~500 s for `fib(8)`; flat loops scale superlinearly too (20
+iterations: 57 s, 60 iterations: 497 s). `fib(12)` through the host
+path would take on the order of an hour, while the native VM
+completes it instantly. This is precisely the overhead class behind
+the 2,464-Python-calls measurement at 8b66d49: the reference Python
+implementation is kept as the oracle during migration, but it cannot
+carry the compiler story - the native runtime can.
+
+irrun0 limitations, stated explicitly: only the string `"false"` is
+falsy (bruh0 has no other falsy values to lose); numbers are host
+numbers through the `num`/`str` builtins, so exact-integer semantics
+beyond the host's float precision are not yet guaranteed; and the
+fn-position fall-through above. The native core's tagged values and
+i128 integers are the permanent fix for the latter two.
+
 ### What the failure tells the native design
 
 The root cause is untyped structural dispatch: values carry no type

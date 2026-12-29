@@ -1,0 +1,518 @@
+# compile0.bru - a bruh-written compiler for a bruh subset (queue 18).
+#
+# Stage-two artifact: this file is bruh source, interpreted by bruh0
+# (which itself runs on the native VM). It compiles a subset of bruh
+# to a textual stack IR - one instruction per line - that
+# selfhost/irrun0.bru executes. bru_compile(source) returns the IR
+# text (instructions joined by newlines), or a "compile error: ..."
+# string on bad input.
+#
+# Design constraints, all verified by probing bruh0 before writing
+# this file (see docs/native-architecture.md, "Native stage two"):
+#   * bruh0 functions read globals but assignment inside a function
+#     creates a local, so there is no shared mutable state across
+#     calls. The compiler is therefore purely state-threading: every
+#     parse function takes (tokens, position) and returns
+#     [new_position, instruction, instruction, ...], or, on failure,
+#     ["err", message].
+#   * Nested list indexing (t[i][j]) hits bruh0's structural
+#     dispatch bug ("map keys must be strings"), so every list here
+#     is flat: tokens are interleaved [type, value, type, value, ...]
+#     and token type/value live at 2p / 2p+1.
+#   * bruh0 has no "!" operator and no "||"/"&&" (use "or"/"and"),
+#     comments are "#" only, and an if used as an expression does not
+#     yield function return values, so this file uses "x == false"
+#     and explicit return everywhere.
+#   * NAME COLLISION HAZARD: bruh0 dispatches user functions
+#     newest-definition-wins, so a bare tokenize/parse_*/ttype/tval
+#     name defined here would shadow bruh0's own internal function of
+#     the same name and blow the recursion limit. Every function in
+#     this file therefore carries a c0_ prefix; only the public
+#     entry point bru_compile() is unprefixed.
+#
+# Compiled subset: integer/string/bool literals; + - * / %; unary -;
+# comparisons == != < <= > >=; len(); str(); print(); let; assignment;
+# if/else; while; fn with explicit return; calls. Function parameter
+# names are carried on the "lbl @<name> p1 p2 ..." line so irrun0
+# can bind call arguments to them.
+#
+# Entry point: fn bodies are emitted inline in source order, so a
+# program starting with an fn would put the fn body at ip=0 and
+# irrun0 would fall into it. The compiler therefore emits
+# "lbl @__entry" before the first top-level (non-fn) statement, and
+# irrun0 starts execution at that label. Known limitation: a fn
+# defined AFTER top-level code can still be fallen into when
+# top-level execution reaches its body; fixtures keep fns first.
+
+fn c0_digit_val(c) {
+  let ds = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+  let i = 0
+  while i < 10 {
+    if c == ds[i] { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+fn c0_is_digit(c) {
+  return c0_digit_val(c) >= 0
+}
+
+fn c0_is_letter(c) {
+  let lo = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"]
+  let hi = ["n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"]
+  let i = 0
+  while i < len(lo) {
+    if c == lo[i] { return true }
+    if c == hi[i] { return true }
+    i = i + 1
+  }
+  return false
+}
+
+fn c0_is_id_char(c) {
+  if c0_is_letter(c) { return true }
+  if c0_is_digit(c) { return true }
+  return c == "_"
+}
+
+fn c0_op_at(src, i) {
+  let two = ""
+  if i + 1 < len(src) { two = src[i] + src[i + 1] }
+  if two == "==" { return "==" }
+  if two == "!=" { return "!=" }
+  if two == "<=" { return "<=" }
+  if two == ">=" { return ">=" }
+  let c = src[i]
+  if c == "=" { return "=" }
+  if c == "<" { return "<" }
+  if c == ">" { return ">" }
+  if c == "+" { return "+" }
+  if c == "-" { return "-" }
+  if c == "*" { return "*" }
+  if c == "/" { return "/" }
+  if c == "%" { return "%" }
+  if c == "(" { return "(" }
+  if c == ")" { return ")" }
+  if c == "{" { return "{" }
+  if c == "}" { return "}" }
+  if c == "," { return "," }
+  return ""
+}
+
+fn c0_tokenize(src) {
+  # flat interleaved list: ["id", name, "op", "(", ...]
+  # on a bad character returns ["__err__", message]
+  let toks = []
+  let i = 0
+  while i < len(src) {
+    let c = src[i]
+    if c == " " {
+      i = i + 1
+    } else if c == "\n" {
+      i = i + 1
+    } else if c0_is_digit(c) {
+      let v = 0
+      let more = true
+      while more {
+        if i < len(src) {
+          if c0_is_digit(src[i]) {
+            v = v * 10 + c0_digit_val(src[i])
+            i = i + 1
+          } else {
+            more = false
+          }
+        } else {
+          more = false
+        }
+      }
+      toks = toks + ["num", v]
+    } else if c == "\"" {
+      i = i + 1
+      let s = ""
+      let more = true
+      while more {
+        if i >= len(src) {
+          more = false
+        } else if src[i] == "\"" {
+          i = i + 1
+          more = false
+        } else if src[i] == "\\" {
+          i = i + 1
+          if i < len(src) { s = s + src[i] }
+          i = i + 1
+        } else {
+          s = s + src[i]
+          i = i + 1
+        }
+      }
+      toks = toks + ["str", s]
+    } else if c0_is_letter(c)  or  c == "_" {
+      let w = ""
+      let more = true
+      while more {
+        if i < len(src) {
+          if c0_is_id_char(src[i]) {
+            w = w + src[i]
+            i = i + 1
+          } else {
+            more = false
+          }
+        } else {
+          more = false
+        }
+      }
+      toks = toks + ["id", w]
+    } else {
+      let op = c0_op_at(src, i)
+      if op == "" { return ["__err__", "compile error: bad character " + c] }
+      toks = toks + ["op", op]
+      i = i + len(op)
+    }
+  }
+  return toks
+}
+
+fn c0_ttype(t, p) {
+  if p * 2 < len(t) { return t[p * 2] }
+  return ""
+}
+
+fn c0_tval(t, p) {
+  if p * 2 + 1 < len(t) { return t[p * 2 + 1] }
+  return ""
+}
+
+fn c0_esc(s) {
+  # escape a string for one-line IR transport: space, backslash,
+  # quote and newline become \s \\ \" \n so irrun0 can split on
+  # spaces unambiguously
+  let out = ""
+  let i = 0
+  while i < len(s) {
+    let c = s[i]
+    if c == "\\" { out = out + "\\\\" }
+    else if c == "\"" { out = out + "\\\"" }
+    else if c == "\n" { out = out + "\\n" }
+    else if c == " " { out = out + "\\s" }
+    else { out = out + c }
+    i = i + 1
+  }
+  return out
+}
+
+fn c0_join_ir(ins) {
+  let out = ""
+  let i = 0
+  while i < len(ins) {
+    if i > 0 { out = out + "\n" }
+    out = out + ins[i]
+    i = i + 1
+  }
+  return out
+}
+
+# --- parser -------------------------------------------------------------
+# Success returns [new_pos, instruction, ...]; failure returns
+# ["err", message]. Callers test result[0] == "err".
+
+fn c0_ins_from(start, list) {
+  let out = []
+  let i = start
+  while i < len(list) {
+    out = out + [list[i]]
+    i = i + 1
+  }
+  return out
+}
+
+fn c0_expect_op(t, p, want) {
+  if c0_tval(t, p) == want { return [p + 1] }
+  return ["err", "compile error: expected " + want + " at token " + str(p)]
+}
+
+fn c0_parse_expr(t, p) { return c0_parse_cmp(t, p) }
+
+fn c0_parse_cmp(t, p) {
+  let a = c0_parse_add(t, p)
+  if a[0] == "err" { return a }
+  let op = c0_tval(t, a[0])
+  if op == "=="  or  op == "!="  or  op == "<"  or  op == "<="  or  op == ">"  or  op == ">=" {
+    let b = c0_parse_add(t, a[0] + 1)
+    if b[0] == "err" { return b }
+    let code = "cmp"
+    if op == "==" { code = "eq" }
+    if op == "!=" { code = "ne" }
+    if op == "<" { code = "lt" }
+    if op == "<=" { code = "le" }
+    if op == ">" { code = "gt" }
+    if op == ">=" { code = "ge" }
+    return [b[0]] + c0_ins_from(1, a) + c0_ins_from(1, b) + [code]
+  }
+  return a
+}
+
+# Left-associative: a loop, not a single if, so "a + b + c" consumes
+# every operand. A single if leaves the second operator behind and
+# the caller then fails on a stray "+".
+fn c0_parse_add(t, p) {
+  let a = c0_parse_mul(t, p)
+  if a[0] == "err" { return a }
+  let code = c0_ins_from(1, a)
+  let q = a[0]
+  let op = c0_tval(t, q)
+  while op == "+"  or  op == "-" {
+    let b = c0_parse_mul(t, q + 1)
+    if b[0] == "err" { return b }
+    let step = "add"
+    if op == "-" { step = "sub" }
+    code = code + c0_ins_from(1, b) + [step]
+    q = b[0]
+    op = c0_tval(t, q)
+  }
+  return [q] + code
+}
+
+fn c0_parse_mul(t, p) {
+  let a = c0_parse_unary(t, p)
+  if a[0] == "err" { return a }
+  let code = c0_ins_from(1, a)
+  let q = a[0]
+  let op = c0_tval(t, q)
+  while op == "*"  or  op == "/"  or  op == "%" {
+    let b = c0_parse_unary(t, q + 1)
+    if b[0] == "err" { return b }
+    let step = "mul"
+    if op == "/" { step = "div" }
+    if op == "%" { step = "mod" }
+    code = code + c0_ins_from(1, b) + [step]
+    q = b[0]
+    op = c0_tval(t, q)
+  }
+  return [q] + code
+}
+
+fn c0_parse_unary(t, p) {
+  if c0_tval(t, p) == "-" {
+    let a = c0_parse_unary(t, p + 1)
+    if a[0] == "err" { return a }
+    return [a[0]] + c0_ins_from(1, a) + ["neg"]
+  }
+  return c0_parse_primary(t, p)
+}
+
+fn c0_parse_primary(t, p) {
+  let ty = c0_ttype(t, p)
+  let v = c0_tval(t, p)
+  if ty == "num" { return [p + 1, "pushi " + str(v)] }
+  if ty == "str" { return [p + 1, "pushs " + c0_esc(v)] }
+  if ty == "op"  and  v == "(" {
+    let inner = c0_parse_expr(t, p + 1)
+    if inner[0] == "err" { return inner }
+    let e = c0_expect_op(t, inner[0], ")")
+    if e[0] == "err" { return e }
+    return [e[0]] + c0_ins_from(1, inner)
+  }
+  if ty == "id" {
+    if v == "true" { return [p + 1, "pushb true"] }
+    if v == "false" { return [p + 1, "pushb false"] }
+    if c0_tval(t, p + 1) == "(" {
+      if v == "len" {
+        let a = c0_parse_expr(t, p + 2)
+        if a[0] == "err" { return a }
+        let e = c0_expect_op(t, a[0], ")")
+        if e[0] == "err" { return e }
+        return [e[0]] + c0_ins_from(1, a) + ["len"]
+      }
+      if v == "str" {
+        let a = c0_parse_expr(t, p + 2)
+        if a[0] == "err" { return a }
+        let e = c0_expect_op(t, a[0], ")")
+        if e[0] == "err" { return e }
+        return [e[0]] + c0_ins_from(1, a) + ["strf"]
+      }
+      # general call; count arguments by commas, not instructions
+      let args = []
+      let q = p + 2
+      let n = 0
+      if c0_tval(t, q) != ")" {
+        n = 1
+        let a = c0_parse_expr(t, q)
+        if a[0] == "err" { return a }
+        args = args + c0_ins_from(1, a)
+        q = a[0]
+        while c0_tval(t, q) == "," {
+          n = n + 1
+          let b = c0_parse_expr(t, q + 1)
+          if b[0] == "err" { return b }
+          args = args + c0_ins_from(1, b)
+          q = b[0]
+        }
+      }
+      let e = c0_expect_op(t, q, ")")
+      if e[0] == "err" { return e }
+      return [e[0]] + args + ["call @" + v + " " + str(n)]
+    }
+    return [p + 1, "load " + v]
+  }
+  return ["err", "compile error: unexpected token " + v + " at " + str(p)]
+}
+
+fn c0_parse_stmt(t, p) {
+  let ty = c0_ttype(t, p)
+  let v = c0_tval(t, p)
+  if ty == "id"  and  v == "print"  and  c0_tval(t, p + 1) == "(" {
+    let a = c0_parse_expr(t, p + 2)
+    if a[0] == "err" { return a }
+    let e = c0_expect_op(t, a[0], ")")
+    if e[0] == "err" { return e }
+    return [e[0]] + c0_ins_from(1, a) + ["print"]
+  }
+  if ty == "id"  and  v == "let" {
+    let name = c0_tval(t, p + 1)
+    if c0_tval(t, p + 2) != "=" {
+      return ["err", "compile error: expected = in let at " + str(p)]
+    }
+    let a = c0_parse_expr(t, p + 3)
+    if a[0] == "err" { return a }
+    return [a[0]] + c0_ins_from(1, a) + ["store " + name]
+  }
+  if ty == "id"  and  v == "return" {
+    let a = c0_parse_expr(t, p + 1)
+    if a[0] == "err" { return a }
+    return [a[0]] + c0_ins_from(1, a) + ["ret"]
+  }
+  if ty == "id"  and  v == "if" {
+    let c = c0_parse_expr(t, p + 1)
+    if c[0] == "err" { return c }
+    let eb = c0_expect_op(t, c[0], "{")
+    if eb[0] == "err" { return eb }
+    let thenb = c0_parse_block(t, eb[0])
+    if thenb[0] == "err" { return thenb }
+    let jf = ["jf @e" + str(p)]
+    let jmp = ["jmp @x" + str(p)]
+    let lelse = ["lbl @e" + str(p)]
+    let lend = ["lbl @x" + str(p)]
+    if c0_ttype(t, thenb[0]) == "id"  and  c0_tval(t, thenb[0]) == "else" {
+      let ebb = c0_expect_op(t, thenb[0] + 1, "{")
+      if ebb[0] == "err" { return ebb }
+      let elseb = c0_parse_block(t, ebb[0])
+      if elseb[0] == "err" { return elseb }
+      return [elseb[0]] + c0_ins_from(1, c) + jf + c0_ins_from(1, thenb) + jmp + lelse + c0_ins_from(1, elseb) + lend
+    }
+    return [thenb[0]] + c0_ins_from(1, c) + jf + c0_ins_from(1, thenb) + jmp + lelse + lend
+  }
+  if ty == "id"  and  v == "while" {
+    let c = c0_parse_expr(t, p + 1)
+    if c[0] == "err" { return c }
+    let eb = c0_expect_op(t, c[0], "{")
+    if eb[0] == "err" { return eb }
+    let body = c0_parse_block(t, eb[0])
+    if body[0] == "err" { return body }
+    let ltop = ["lbl @t" + str(p)]
+    let jf = ["jf @x" + str(p)]
+    let jmp = ["jmp @t" + str(p)]
+    let lend = ["lbl @x" + str(p)]
+    return [body[0]] + ltop + c0_ins_from(1, c) + jf + c0_ins_from(1, body) + jmp + lend
+  }
+  if ty == "id"  and  v == "fn" {
+    let name = c0_tval(t, p + 1)
+    if c0_tval(t, p + 2) != "(" {
+      return ["err", "compile error: expected ( after fn name at " + str(p)]
+    }
+    # skip the parameter list, collecting the parameter names; the
+    # scan stops AT the ")" and c0_expect_op advances past it
+    let params = []
+    let q = p + 3
+    while q * 2 < len(t)  and  c0_tval(t, q) != ")" {
+      if c0_ttype(t, q) == "id" { params = params + [c0_tval(t, q)] }
+      q = q + 1
+    }
+    let ep = c0_expect_op(t, q, ")")
+    if ep[0] == "err" { return ep }
+    if c0_tval(t, ep[0]) != "{" {
+      return ["err", "compile error: expected { in fn at " + str(p)]
+    }
+    let body = c0_parse_block(t, ep[0] + 1)
+    if body[0] == "err" { return body }
+    let head = "lbl @" + name
+    let k = 0
+    while k < len(params) {
+      head = head + " " + params[k]
+      k = k + 1
+    }
+    let tail = ["pushn", "ret"]
+    return [body[0]] + [head] + c0_ins_from(1, body) + tail
+  }
+  if ty == "id"  and  c0_tval(t, p + 1) == "=" {
+    # assignment statement
+    let a = c0_parse_expr(t, p + 2)
+    if a[0] == "err" { return a }
+    return [a[0]] + c0_ins_from(1, a) + ["store " + v]
+  }
+  if ty == "id" {
+    # expression statement (a call); discard its value
+    let a = c0_parse_expr(t, p)
+    if a[0] == "err" { return a }
+    return [a[0]] + c0_ins_from(1, a) + ["pop"]
+  }
+  return ["err", "compile error: unexpected statement token " + v + " at " + str(p)]
+}
+
+fn c0_parse_block(t, p) {
+  # parse statements until "}"; returns [pos_after_close, instructions...]
+  # note: "}" is an op token, so the loop must test the token VALUE,
+  # not its type (an earlier version compared ttype to "}" and never
+  # terminated). "while true" with an explicit return replaces the
+  # unavailable break.
+  let ins = []
+  let q = p
+  while true {
+    let ty = c0_ttype(t, q)
+    if ty == "" {
+      return ["err", "compile error: unexpected end of source in block"]
+    }
+    if ty == "op"  and  c0_tval(t, q) == "}" {
+      return [q + 1] + ins
+    }
+    let s = c0_parse_stmt(t, q)
+    if s[0] == "err" { return s }
+    ins = ins + c0_ins_from(1, s)
+    q = s[0]
+  }
+}
+
+fn c0_ir_stoi(s) {
+  # IR text carries numbers as strings; bruh0 has no text-to-int
+  # builtin, so parse digits manually
+  let v = 0
+  let i = 0
+  while i < len(s) {
+    v = v * 10 + c0_digit_val(s[i])
+    i = i + 1
+  }
+  return v
+}
+
+fn bru_compile(source) {
+  let toks = c0_tokenize(source)
+  if toks[0] == "__err__" { return toks[1] }
+  let ins = []
+  let q = 0
+  let started = false
+  while c0_ttype(toks, q) != "" {
+    # fn statements emit their body inline and statements are emitted
+    # in source order, so a program starting with an fn puts the fn
+    # body at ip=0. Emit an entry label before the first top-level
+    # statement so irrun0 can start execution after the fn bodies.
+    if started == false  and  c0_tval(toks, q) != "fn" {
+      ins = ins + ["lbl @__entry"]
+      started = true
+    }
+    let s = c0_parse_stmt(toks, q)
+    if s[0] == "err" { return s[1] }
+    ins = ins + c0_ins_from(1, s)
+    q = s[0]
+  }
+  return c0_join_ir(ins)
+}

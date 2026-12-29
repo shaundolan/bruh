@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Peer review fixes: `use` loads only `.bru` modules on all three
+  tiers - the extension is checked before any file is opened, so
+  `use` cannot read arbitrary files or echo their content through
+  error text, non-UTF-8 `.bru` becomes a bruh error, and accepted
+  loads emit a `module_used` audit event. The web server validates
+  Host and Origin (loopback allowlist blocks DNS rebinding;
+  cross-origin POSTs get 403 before any session work).
+  `remember`/`recall` copy values in both directions, so aliasing
+  can no longer bypass the flow policy. The native VM now
+  propagates errors from `use`d files (previously every error was
+  discarded and the importing program kept running), and
+  try/fallback around `use` behaves like the host. Native `sort()`
+  no longer panics on NaN (exit 101 killed the agent): NaN
+  comparisons are treated as Equal, matching the host's
+  `sorted()`.
+
 
 - The native VM preserves caller scopes and loop state across returns
   and caught errors. A budget of N permits N dispatches. The CLI

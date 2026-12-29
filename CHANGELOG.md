@@ -47,6 +47,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Native stage-two bootstrap (queue 18, increment 1): `bruh0.bru`,
+  the bruh-written interpreter, now loads into the native VM through
+  the agent protocol and matches the Python host oracle on the
+  reference set. New `native/test_stage2.py` adds five differential
+  tests: `print(6 * 7)` returns done/42 on both sides, failure
+  statuses propagate, explicit-return `fib(12)` returns 144, and the
+  known bruh0 line-713 shape bug reproduces identically on native
+  and host - a limitation of the bruh0 subset, not of the native
+  engine. Documented subset fact: bruh0 functions require an
+  explicit `return`; the if-as-expression idiom yields no function
+  value at stage two.
 - Native `bruh agent` protocol loop (queue 17, increment 4): the
   native core now serves the host agent protocol over stdin/stdout,
   one JSON payload per line. `bruh agent [--grant NAME ...]`

@@ -134,6 +134,40 @@ e5c92b8.
    through the string boundary, so even successful stage-two programs
    would diverge from the oracle on map rendering.
 
+### Native stage two (queue 18, increment 1)
+
+The first queue-18 increment proves the bootstrap direction end to
+end: `selfhost/bruh0.bru` - the bruh-written interpreter - now loads
+into the native VM through the agent protocol and matches the Python
+host oracle on the reference set. `native/test_stage2.py` (five
+differential tests) loads bruh0 once into the native VM, then evaluates
+each case via `bru_run(...)` and compares the `(status, output)` pair
+against `selfhost/run.py` on the host:
+
+- `print(6 * 7)` returns `("done", "42")` on both sides.
+- Failure propagates: `let x = 1` followed by `x()` yields an `error`
+  status with the failure line on both engines.
+- Recursion works: an explicit-return `fib(12)` returns `("done",
+  "144")` on both sides.
+- The line-713 shape bug reproduces identically on native and host
+  (`let l = [["a", 1]]; print(str(l[0]))` errors with "map keys must
+  be strings, got 0"). The bug lives in bruh0's untyped structural
+  dispatch, not in either engine, so the divergence is a shared fact
+  rather than a native regression - and is asserted as such.
+
+Two subset facts about bruh0 are documented rather than hidden:
+
+1. `bru_run` requires explicit `return` in functions; the
+   if-as-expression idiom does not yield a function value and fails at
+   stage two (`line 673: cannot add null and null`) on both engines.
+2. The shape bug above is a bruh0 limitation that the native core must
+   not inherit: it is one of the motivating observations for the
+   tagged-value design in the next section.
+
+Queue 18 proper - a compiler written in bruh that compiles itself -
+builds on this bootstrap: the native VM can now execute stage-two
+bruh, which is the platform the compiler will be written for.
+
 ### What the failure tells the native design
 
 The root cause is untyped structural dispatch: values carry no type

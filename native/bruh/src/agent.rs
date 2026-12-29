@@ -25,7 +25,7 @@ use crate::{py_repr, stringify, tokenize, JValue, JsonReader, Parser, Value};
 // The AU-1 registry names the embedder may grant with --grant: the
 // same six capabilities the host's default_registry exposes
 // (capabilities.py). Anything else is refused at startup.
-const CAP_NAMES: [&str; 6] = ["now", "recall", "remember", "reverse", "sum", "today"];
+pub const CAP_NAMES: [&str; 6] = ["now", "recall", "remember", "reverse", "sum", "today"];
 
 // Commands the native loop answers (host AGENT_COMMANDS minus
 // inspect, which is not native yet).

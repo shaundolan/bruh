@@ -252,6 +252,20 @@ re-execution from the beginning. It cannot restore a suspended VM.
   grant set, so capabilities fail the two-sided gate until
   granted. `features` reports 7 commands; host-only `inspect` is
   not native yet.
+- `bruh run <program.bru> [--goal NAME] [--grant NAME]...`
+  executes a bruh application on the VM tier (queue 20). Prints
+  are not captured: they flow to stdout, and `--goal NAME` runs a
+  goal afterwards and prints its result. `use` paths resolve
+  against the program file's directory, matching the host's
+  `repl run`. The AU-1 empty grant set applies: `--grant` takes
+  the same six names as the agent verb, and unknown names exit 2
+  before the program runs. Exit 0 on success, 1 on runtime or
+  goal failure with the native `Error:` prefix, 2 on usage and
+  file errors. Divergences from the host `repl run`: the host
+  prints lowercase `error:` on failure, and the host default
+  registry already includes `remember`/`recall`, so the host
+  accepts capability statements that native denies without
+  grants.
 
 A trace match is limited to the recorded observations. Distinct
 sources may yield identical observations. The evidence supplies the

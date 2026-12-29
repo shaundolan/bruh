@@ -3188,6 +3188,122 @@ fn run_compile(args: &[String]) -> ! {
 }
 
 // ---------------------------------------------------------------------------
+// run: native application entry point (queue 20)
+// ---------------------------------------------------------------------------
+
+// 'bruh run <program.bru> [--goal NAME] [--grant NAME]...' executes a
+// .bru application on the VM tier with no Python and no JSON wire
+// protocol: the program's own prints stream straight to stdout, and an
+// optional --goal NAME runs one declared goal afterwards, printing the
+// goal's result line exactly like the host's `repl run --goal` does.
+//
+// --grant feeds the AU-1 capability registry (the same six names the
+// host's default_registry exposes); the program still cannot grant
+// itself anything - ungranted capability declarations fail exactly as
+// they do in the agent loop. Documented divergences from the host
+// `repl run`: error text uses the native CLI's "Error:" prefix and
+// exit codes follow this CLI's convention (1 runtime error, 2 usage or
+// file errors) instead of the host's lowercase "error:" plus return 1.
+fn run_app(args: &[String]) -> ! {
+    let usage = "usage: bruh run <program.bru> [--goal NAME] [--grant NAME]...";
+    let mut path: Option<String> = None;
+    let mut goal: Option<String> = None;
+    let mut grants: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--goal" {
+            if goal.is_some() || i + 1 >= args.len() || args[i + 1].starts_with("--") {
+                eprintln!("{}", usage);
+                exit(2);
+            }
+            goal = Some(args[i + 1].clone());
+            i += 2;
+        } else if args[i] == "--grant" {
+            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
+                eprintln!("run: --grant requires a capability name");
+                exit(2);
+            }
+            let name = &args[i + 1];
+            if !agent::CAP_NAMES.contains(&name.as_str()) {
+                eprintln!("run: unknown capability '{}'", name);
+                exit(2);
+            }
+            if !grants.iter().any(|g| g == name) {
+                grants.push(name.clone());
+            }
+            i += 2;
+        } else if path.is_none() {
+            path = Some(args[i].clone());
+            i += 1;
+        } else {
+            eprintln!("{}", usage);
+            exit(2);
+        }
+    }
+    let path = match path {
+        Some(p) => p,
+        None => {
+            eprintln!("{}", usage);
+            exit(2);
+        }
+    };
+    let src = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Error: cannot read {}: {}", path, e);
+            exit(2);
+        }
+    };
+    let toks = match tokenize(&src) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            exit(1);
+        }
+    };
+    let stmts = match Parser::new(toks).parse_program() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            exit(1);
+        }
+    };
+    // Prints are not captured: an application talks to its user
+    // directly, the way the host's run_file lets program output flow.
+    let mut vm = vm::Vm::new(None);
+    vm.set_capabilities(grants);
+    // Host parity: repl.run_file re-bases the interpreter's base_dir
+    // onto the program file's directory, so `use` paths resolve
+    // against the application's own directory, not the process cwd.
+    let base_dir = std::path::Path::new(&path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    vm.set_base_dir(base_dir);
+    if let Err(err) = vm.run_program(&stmts) {
+        eprintln!("Error: {}", err);
+        exit(1);
+    }
+    if let Some(name) = goal {
+        match vm.run_goal(&name) {
+            Ok(value) => {
+                let result = match &value {
+                    Value::Str(s) => s.clone(),
+                    other => stringify(other),
+                };
+                println!("{}", result);
+            }
+            Err(err) => {
+                eprintln!("Error: {}", err);
+                exit(1);
+            }
+        }
+    }
+    exit(0)
+}
+
+// ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
 
@@ -3198,6 +3314,7 @@ fn main() {
     // instruction budgets (native-only; the host has no budget), and
     // --snapshot-out/--snapshot-each turn on VM IR-3 snapshots.
     let usage = "usage: bruh [--vm] [--budget N] [--snapshot-out PATH] [--snapshot-each N] <program.bru> \
+                 | bruh run <program.bru> [--goal NAME] [--grant NAME]... \
                  | bruh compile <program.bru> [--output PATH]";
     let mut use_vm = false;
     let mut budget: Option<u64> = None;
@@ -3221,6 +3338,12 @@ fn main() {
     // tier and an embedder-owned capability registry (AU-1).
     if raw.first().map(|s| s == "agent").unwrap_or(false) {
         agent::run_agent(&raw[1..]);
+    }
+    // 'bruh run <program.bru> [--goal NAME] [--grant NAME]...' executes
+    // a .bru application on the VM tier (queue 20): prints go straight
+    // to stdout and an optional goal runs afterwards.
+    if raw.first().map(|s| s == "run").unwrap_or(false) {
+        run_app(&raw[1..]);
     }
     // 'bruh compile <program.bru> [--output PATH]' compiles a bruh
     // source file with the embedded stage-two compiler (queue 18) and

@@ -772,6 +772,13 @@ impl Vm {
         self.capture_prints = true;
     }
 
+    // Queue 20: host repl.run_file re-bases Interpreter.base_dir onto
+    // the program file's directory (repl.py); 'bruh run' inherits that
+    // so `use` paths resolve against the application's own directory.
+    pub fn set_base_dir(&mut self, dir: std::path::PathBuf) {
+        self.base_dir = dir;
+    }
+
     // Print record accessors for the agent loop's output slicing.
     pub fn prints_len(&self) -> usize {
         self.prints.len()

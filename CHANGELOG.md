@@ -46,6 +46,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bare rejection).
 
 ### Added
+- Native `bruh run` verb (queue 20 slice 1): `bruh run
+  <program.bru> [--goal NAME] [--grant NAME]...` executes a bruh
+  application on the VM tier without Python: prints flow straight
+  to stdout and an optional goal runs afterwards and prints its
+  result. `use` paths resolve against the application's own
+  directory, matching the host's `repl run` base_dir parity. Exit
+  codes: 0 success, 1 runtime/goal errors with the native `Error:`
+  prefix, 2 usage and file errors. The AU-1 empty grant set
+  applies, so an app that needs `remember`/`recall` (like
+  `apps/calc.bru`) must be granted them explicitly. Goal stdout
+  matches `python -m bruh.repl run` after platform newline
+  conversion; 19 new tests in `native/test_run_app.py`.
 
 - Native `use` support (queue 19 follow-up): both native
   tiers - the AST engine and the bytecode VM (`Instr::Use`,

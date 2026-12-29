@@ -553,11 +553,10 @@ impl Compiler {
 
     fn compile_expr(&mut self, e: &Expr) {
         match e {
-            Expr::Num(v, is_int) => {
-                let val = if *is_int {
-                    Value::Int(*v as i64)
-                } else {
-                    Value::Float(*v)
+            Expr::Num(v, exact) => {
+                let val = match exact {
+                    Some(b) => Value::Int(b.clone()),
+                    None => Value::Float(*v),
                 };
                 self.emit(Instr::LoadConst(val));
             }
@@ -882,7 +881,7 @@ impl Vm {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
-                Ok(Value::Int(secs))
+                Ok(Value::Int(crate::bigint::Big::from_i64(secs)))
             }
             "today" => {
                 if !args.is_empty() {
@@ -913,17 +912,18 @@ impl Vm {
                 };
                 // int accumulation with float promotion on the first
                 // float, exactly like the host; empty lists sum to 0.
-                let mut total_i: i64 = 0;
+                // Integer totals stay exact (bigint, peer review fix 8).
+                let mut total_i = crate::bigint::Big::zero();
                 let mut total_f: Option<f64> = None;
                 for v in &items {
                     match v {
                         Value::Int(n) => match total_f {
-                            Some(_) => total_f = Some(total_f.unwrap() + *n as f64),
-                            None => total_i += n,
+                            Some(_) => total_f = Some(total_f.unwrap() + n.to_f64()),
+                            None => total_i = total_i.add(n),
                         },
                         Value::Float(f) => match total_f {
                             Some(t) => total_f = Some(t + f),
-                            None => total_f = Some(total_i as f64 + f),
+                            None => total_f = Some(total_i.to_f64() + f),
                         },
                         _ => return Err(wrap("sum() expects a list of numbers".into())),
                     }

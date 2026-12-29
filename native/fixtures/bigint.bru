@@ -1,0 +1,28 @@
+# Peer review fix 8: exact arbitrary-precision integers in the native
+# tiers. Every value below is beyond f64/i64 precision, so the host
+# (Python ints) and both native tiers must agree exactly - no rounding
+# to ...992, no silent saturation at i64::MAX.
+print(9007199254740993)
+print(3037000500 * 3037000500)
+print(9223372036854775807 + 1)
+print(-9223372036854775808 - 1)
+print(123456789012345678901234567890 * 2)
+# Floor-mod keeps the host's Python semantics (result takes the
+# divisor's sign), including for operands past i64 range.
+print(7 % -2)
+print(-7 % 2)
+print(9007199254740993 % 97)
+# num() parses exact integer text instead of routing through f64.
+print(num("9007199254740993"))
+print(num("123456789012345678901234567890"))
+# Comparisons between big ints stay exact (f64 would call these equal).
+print(9007199254740993 < 9007199254740994)
+print(9007199254740993 > 9007199254740994)
+print(9007199254740993 == 9007199254740993)
+# Big ints index lists and survive arithmetic round-trips.
+let xs = [10, 20, 30]
+print(xs[1])
+let big = 9223372036854775807
+print(big + big)
+print(big * 3)
+print(len(xs))

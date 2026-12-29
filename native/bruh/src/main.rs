@@ -83,8 +83,11 @@ use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::rc::Rc;
 
+mod bigint;
 mod vm;
 mod agent;
+
+use bigint::Big;
 
 // ---------------------------------------------------------------------------
 // Values (VR-1)
@@ -112,7 +115,7 @@ struct FnDef {
 enum Value {
     Null,
     Bool(bool),
-    Int(i64),
+    Int(Big),
     Float(f64),
     Str(String),
     List(Vec<Value>),
@@ -137,7 +140,7 @@ fn type_name(v: &Value) -> &'static str {
 
 fn as_number(v: &Value) -> Option<f64> {
     match v {
-        Value::Int(i) => Some(*i as f64),
+        Value::Int(i) => Some(i.to_f64()),
         Value::Float(f) => Some(*f),
         _ => None,
     }
@@ -154,7 +157,7 @@ fn is_number(v: &Value) -> bool {
 // deliberately NOT used by the arithmetic paths.
 fn cmp_number(v: &Value) -> Option<f64> {
     match v {
-        Value::Int(i) => Some(*i as f64),
+        Value::Int(i) => Some(i.to_f64()),
         Value::Float(f) => Some(*f),
         Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
         _ => None,
@@ -166,7 +169,7 @@ fn truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
-        Value::Int(i) => *i != 0,
+        Value::Int(i) => !i.is_zero(),
         Value::Float(f) => *f != 0.0,
         Value::Str(s) => !s.is_empty(),
         Value::List(l) => !l.is_empty(),
@@ -247,6 +250,9 @@ fn eq_values(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Null, Value::Null) => true,
         (Value::Bool(x), Value::Bool(y)) => x == y,
+        // Exact big-int equality before the f64 comparison guard, so two
+        // integers that differ beyond f64 precision stay distinct.
+        (Value::Int(x), Value::Int(y)) => x == y,
         // The host compares with raw Python equality, where bool is an
         // int subclass: true == 1 and false == 0.0 hold host-side.
         (x, y) if cmp_number(x).is_some() && cmp_number(y).is_some() => {
@@ -293,7 +299,16 @@ fn read_index(obj: &Value, idx: &Value) -> Result<Value, String> {
         }
         Value::List(items) => {
             let n = match idx {
-                Value::Int(i) => *i,
+                Value::Int(i) => match i.to_i64() {
+                    Some(n) => n,
+                    None => {
+                        return Err(format!(
+                            "index {} out of range (length {})",
+                            i,
+                            items.len()
+                        ))
+                    }
+                },
                 other => return Err(format!("index must be an integer, got {}", stringify(other))),
             };
             let mut i = n;
@@ -308,7 +323,16 @@ fn read_index(obj: &Value, idx: &Value) -> Result<Value, String> {
         }
         Value::Str(s) => {
             let n = match idx {
-                Value::Int(i) => *i,
+                Value::Int(i) => match i.to_i64() {
+                    Some(n) => n,
+                    None => {
+                        return Err(format!(
+                            "index {} out of range (length {})",
+                            i,
+                            s.chars().count()
+                        ))
+                    }
+                },
                 other => return Err(format!("index must be an integer, got {}", stringify(other))),
             };
             let chars: Vec<char> = s.chars().collect();
@@ -355,7 +379,10 @@ fn write_path(root: &mut Value, indices: &[Value], value: Value) -> Result<(), S
                 .ok_or_else(|| format!("no key '{}' in map", k))?,
             (Value::List(items), Value::Int(n)) => {
                 let len = items.len();
-                let i = if *n < 0 { *n + len as i64 } else { *n };
+                let raw = n.to_i64().ok_or_else(|| {
+                    format!("index {} out of range (length {})", n, len)
+                })?;
+                let i = if raw < 0 { raw + len as i64 } else { raw };
                 items.get_mut(i as usize)
                     .ok_or_else(|| format!("index {} out of range (length {})", i, len))?
             }
@@ -388,7 +415,16 @@ fn write_index(obj: &mut Value, idx: &Value, value: Value) -> Result<(), String>
         }
         Value::List(items) => {
             let n = match idx {
-                Value::Int(i) => *i,
+                Value::Int(i) => match i.to_i64() {
+                    Some(n) => n,
+                    None => {
+                        return Err(format!(
+                            "index {} out of range (length {})",
+                            i,
+                            items.len()
+                        ))
+                    }
+                },
                 other => return Err(format!("index must be an integer, got {}", stringify(other))),
             };
             let mut i = n;
@@ -414,7 +450,7 @@ fn write_index(obj: &mut Value, idx: &Value, value: Value) -> Result<(), String>
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
-    Num(f64, bool), // value, is_int
+    Num(f64, Option<Big>), // f64 value; exact integer when Some
     Str(String),
     Name(String),
     Kw(String),
@@ -476,7 +512,17 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
             let val: f64 = text
                 .parse()
                 .map_err(|_| format!("line {}: bad number {}", line, text))?;
-            out.push(Tok::Num(val, !is_float));
+            // Integers keep their exact value alongside the f64 view; the
+            // host never loses precision here (docs/native-spec.md 1.1).
+            let exact = if !is_float {
+                match Big::from_str(&text) {
+                    Some(b) => Some(b),
+                    None => return Err(format!("line {}: bad number {}", line, text)),
+                }
+            } else {
+                None
+            };
+            out.push(Tok::Num(val, exact));
             continue;
         }
         if c.is_alphabetic() || c == '_' {
@@ -561,7 +607,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
 
 #[derive(Clone, Debug)]
 enum Expr {
-    Num(f64, bool),
+    Num(f64, Option<Big>),
     Str(String),
     Bool(bool),
     Null,
@@ -1051,9 +1097,9 @@ impl Parser {
 
     fn parse_atom(&mut self) -> Result<Expr, PErr> {
         match self.peek().clone() {
-            Tok::Num(v, is_int) => {
+            Tok::Num(v, exact) => {
                 self.advance();
-                Ok(Expr::Num(v, is_int))
+                Ok(Expr::Num(v, exact))
             }
             Tok::Str(s) => {
                 self.advance();
@@ -1267,7 +1313,7 @@ impl AgentState {
         self.audit_log.push(Value::Map(vec![
             ("event".to_string(), Value::Str(event.to_string())),
             ("name".to_string(), Value::Str(name.to_string())),
-            ("line".to_string(), Value::Int(line as i64)),
+            ("line".to_string(), Value::Int(Big::from_i64(line as i64))),
         ]));
     }
 }
@@ -1713,13 +1759,10 @@ impl Engine {
 
     fn eval(&mut self, expr: &Expr) -> Result<Value, RuntimeError> {
         match expr {
-            Expr::Num(v, is_int) => {
-                if *is_int {
-                    Ok(Value::Int(*v as i64))
-                } else {
-                    Ok(Value::Float(*v))
-                }
-            }
+            Expr::Num(v, exact) => match exact {
+                Some(b) => Ok(Value::Int(b.clone())),
+                None => Ok(Value::Float(*v)),
+            },
             Expr::Str(s) => Ok(Value::Str(s.clone())),
             Expr::Bool(b) => Ok(Value::Bool(*b)),
             Expr::Null => Ok(Value::Null),
@@ -1908,14 +1951,12 @@ fn unary_op(op: &str, v: Value, line: usize) -> Result<Value, RuntimeError> {
         // The host accepts bools (isinstance(True, (int, float)) holds),
         // so -true is the integer -1, not an error.
         if let Value::Bool(b) = v {
-            return Ok(Value::Int(if b { -1 } else { 0 }));
+            return Ok(Value::Int(Big::from_i64(if b { -1 } else { 0 })));
         }
-        match as_number(&v) {
-            Some(n) => Ok(match v {
-                Value::Int(_) => Value::Int(-(n as i64)),
-                _ => Value::Float(-n),
-            }),
-            None => Err(RuntimeError::new(
+        match v {
+            Value::Int(i) => Ok(Value::Int(i.neg())),
+            Value::Float(f) => Ok(Value::Float(-f)),
+            _ => Err(RuntimeError::new(
                 format!("unary '-' expects a number, got {}", stringify(&v)),
                 line,
             )),
@@ -2067,8 +2108,8 @@ fn call_builtin(
                 ));
             }
             match &vals[0] {
-                Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
-                Value::List(l) => Ok(Value::Int(l.len() as i64)),
+                Value::Str(s) => Ok(Value::Int(Big::from_i64(s.chars().count() as i64))),
+                Value::List(l) => Ok(Value::Int(Big::from_i64(l.len() as i64))),
                 other => Err(RuntimeError::new(
                     format!("len() expects string or list, got {}", type_name(other)),
                     line,
@@ -2085,8 +2126,10 @@ fn call_builtin(
             match &vals[0] {
                 Value::Int(_) | Value::Float(_) => Ok(vals[0].clone()),
                 Value::Str(s) => {
-                    if let Ok(i) = s.trim().parse::<i64>() {
-                        return Ok(Value::Int(i));
+                    // The host tries int() then float(); exact digit runs
+                    // become arbitrary-precision ints, matching it.
+                    if let Some(b) = Big::from_str(s.trim()) {
+                        return Ok(Value::Int(b));
                     }
                     if let Ok(f) = s.trim().parse::<f64>() {
                         return Ok(Value::Float(f));
@@ -2288,7 +2331,7 @@ fn call_builtin(
             let mut nums = Vec::new();
             for v in &vals {
                 match v {
-                    Value::Int(i) => nums.push(*i as f64),
+                    Value::Int(i) => nums.push(i.to_f64()),
                     Value::Float(f) if f.fract() == 0.0 => nums.push(*f),
                     _ => {
                         return Err(RuntimeError::new(
@@ -2316,13 +2359,13 @@ fn call_builtin(
             if step > 0.0 {
                 let mut i = start;
                 while i < stop {
-                    out.push(Value::Int(i as i64));
+                    out.push(Value::Int(Big::from_i64(i as i64)));
                     i += step;
                 }
             } else {
                 let mut i = start;
                 while i > stop {
-                    out.push(Value::Int(i as i64));
+                    out.push(Value::Int(Big::from_i64(i as i64)));
                     i += step;
                 }
             }
@@ -2334,6 +2377,8 @@ fn call_builtin(
 fn left_lt(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => x < y,
+        // Exact big-int ordering before the f64 comparison guard.
+        (Value::Int(x), Value::Int(y)) => x.cmp(y) == std::cmp::Ordering::Less,
         (x, y) if cmp_number(x).is_some() && cmp_number(y).is_some() => {
             cmp_number(x).unwrap() < cmp_number(y).unwrap()
         }
@@ -2344,6 +2389,7 @@ fn left_lt(a: &Value, b: &Value) -> bool {
 fn left_gt(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => x > y,
+        (Value::Int(x), Value::Int(y)) => x.cmp(y) == std::cmp::Ordering::Greater,
         (x, y) if cmp_number(x).is_some() && cmp_number(y).is_some() => {
             cmp_number(x).unwrap() > cmp_number(y).unwrap()
         }
@@ -2351,44 +2397,53 @@ fn left_gt(a: &Value, b: &Value) -> bool {
     }
 }
 
-// Int arithmetic stays integral; any float operand promotes to float.
-// "/" is always float. "%" follows Python's floor-mod (sign of divisor).
+// Int arithmetic stays integral and exact (bigint, no saturation); any
+// float operand promotes to float. "/" is always float. "%" follows
+// Python's floor-mod (sign of divisor).
 fn arith(left: &Value, right: &Value, op: &str, line: usize) -> Result<Value, RuntimeError> {
-    let lf = as_number(left).unwrap();
-    let rf = as_number(right).unwrap();
-    let both_int = matches!(left, Value::Int(_)) && matches!(right, Value::Int(_));
     if op == "/" {
+        let lf = as_number(left).unwrap();
+        let rf = as_number(right).unwrap();
         if rf == 0.0 {
             return Err(RuntimeError::new("division by zero", line));
         }
         return Ok(Value::Float(lf / rf));
     }
-    if op == "%" {
-        if rf == 0.0 {
-            return Err(RuntimeError::new("division by zero", line));
-        }
-        let r = lf % rf;
-        let r = if r != 0.0 && ((r < 0.0) != (rf < 0.0)) {
-            r + rf
-        } else {
-            r
+    if let (Value::Int(a), Value::Int(b)) = (left, right) {
+        let r = match op {
+            "%" => {
+                if b.is_zero() {
+                    return Err(RuntimeError::new("division by zero", line));
+                }
+                Value::Int(a.floor_mod(b))
+            }
+            "+" => Value::Int(a.add(b)),
+            "-" => Value::Int(a.sub(b)),
+            "*" => Value::Int(a.mul(b)),
+            other => return Err(RuntimeError::new(format!("unknown operator '{}'", other), line)),
         };
-        if both_int {
-            return Ok(Value::Int(r as i64));
-        }
-        return Ok(Value::Float(r));
+        return Ok(r);
     }
+    let lf = as_number(left).unwrap();
+    let rf = as_number(right).unwrap();
     let v = match op {
+        "%" => {
+            if rf == 0.0 {
+                return Err(RuntimeError::new("division by zero", line));
+            }
+            let r = lf % rf;
+            if r != 0.0 && ((r < 0.0) != (rf < 0.0)) {
+                r + rf
+            } else {
+                r
+            }
+        }
         "+" => lf + rf,
         "-" => lf - rf,
         "*" => lf * rf,
         other => return Err(RuntimeError::new(format!("unknown operator '{}'", other), line)),
     };
-    if both_int {
-        Ok(Value::Int(v as i64))
-    } else {
-        Ok(Value::Float(v))
-    }
+    Ok(Value::Float(v))
 }
 
 // ---------------------------------------------------------------------------

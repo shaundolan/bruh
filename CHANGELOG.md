@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Native `int` is now an exact arbitrary-precision integer in both native tiers (a new zero-dependency big-integer module in the Rust engine), so values past 2^53 print exactly, multiplication never goes silently wrong, and i64-range overflow keeps growing instead of saturating; floor-mod keeps the host's Python semantics (peer review fix 8).
 - Peer review fixes: `use` loads only `.bru` modules on all three
   tiers - the extension is checked before any file is opened, so
   `use` cannot read arbitrary files or echo their content through

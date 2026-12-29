@@ -85,6 +85,9 @@ FIXTURES = [
     # cases are intentionally NOT fixtures: the host embeds Python OSError
     # text and native embeds Rust io::Error text (documented divergence).
     os.path.join(ROOT, "native", "fixtures", "use_main.bru"),
+    # Peer review fix 8: exact arbitrary-precision integers. Values past
+    # f64/i64 precision; all three tiers must agree digit for digit.
+    os.path.join(ROOT, "native", "fixtures", "bigint.bru"),
 ]
 
 

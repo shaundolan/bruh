@@ -3385,29 +3385,48 @@ fn spiral(n) {
 class TestExampleReconcile(unittest.TestCase):
     """End-to-end regressions for the shipped demo driver (queue item 13).
 
-    Queue 12 broke the flagship replay while every unit test stayed
-    green, because no test ran the driver against the committed
-    artifacts. These regressions run only the read-only commands and
-    prove the committed state files are untouched.
+    Exercise replay against a legacy checkpoint even in clean checkouts.
+    The demo's ignored checkpoint and receipt store belong to the user.
     """
 
     @classmethod
     def setUpClass(cls):
         import importlib.util
+        import json
         import os
+        import tempfile
+
         repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         path = os.path.join(repo, "examples", "reconcile", "driver.py")
         spec = importlib.util.spec_from_file_location("reconcile_driver",
                                                       path)
-        cls.driver = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cls.driver)
+        cls.driver = d = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(d)
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        d.CHECKPOINT_PATH = os.path.join(tmp.name, "checkpoint.json")
+        d.STORE_PATH = os.path.join(tmp.name, "receipts.db")
+
+        source = d.load_source()
+        rows = d.load_json(d.ROWS_PATH)
+        manifest = d.build_manifest()
+        report = d.run_experiment(source, manifest, rows, d.invoice_oracle,
+                                  input_validator=d.validate_rows,
+                                  conflict_check=d.conflict_question,
+                                  stop_after=1)
+        checkpoint = d.make_checkpoint(d.RUN_ID, source, rows, manifest, report)
+        for attempt in checkpoint["attempts"]:
+            # These two fields were added after the original demo shipped.
+            attempt.pop("belief", None)
+            attempt.pop("assumption_belief", None)
+        with open(d.CHECKPOINT_PATH, "w", encoding="utf-8") as handle:
+            json.dump(checkpoint, handle)
 
     def fingerprints(self):
         import hashlib
         import os
         out = []
-        for name in ("checkpoint.json", "receipts.db"):
-            path = os.path.join(self.driver.HERE, name)
+        for path in (self.driver.CHECKPOINT_PATH, self.driver.STORE_PATH):
             if os.path.exists(path):
                 with open(path, "rb") as handle:
                     out.append(hashlib.sha256(handle.read()).hexdigest())

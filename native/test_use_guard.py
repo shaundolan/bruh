@@ -67,6 +67,33 @@ class TestUseGuard(unittest.TestCase):
             self.assertIn("not a .bru module", out + err)
             self.assertNotIn("hunter2", out + err)
 
+    def test_runtime_error_in_import_propagates_on_both_tiers(self):
+        # Peer review fix 7: the VM tier used to discard every error
+        # from the imported file (exit 0, 'unreachable' printed).
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "bad.bru").write_text("let x = 1 / 0\n",
+                                            encoding="utf-8")
+            Path(tmp, "prog.bru").write_text(
+                'use "bad.bru"\nprint("unreachable")\n', encoding="utf-8")
+            for vm in (False, True):
+                code, out, err = native_run("prog.bru", vm=vm, cwd=tmp)
+                self.assertEqual(code, 1, "vm=%s out=%r err=%r" % (vm, out, err))
+                self.assertIn("Error:", out + err)
+                self.assertNotIn("unreachable", out)
+
+    def test_vm_try_fallback_catches_import_error(self):
+        # With the error propagated, try/fallback around use behaves
+        # like the host: the fallback runs and the program continues.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "bad.bru").write_text("let x = 1 / 0\n",
+                                            encoding="utf-8")
+            Path(tmp, "prog.bru").write_text(
+                'try { use "bad.bru" } fallback { print("caught") }\n'
+                'print("after")\n', encoding="utf-8")
+            code, out, err = native_run("prog.bru", vm=True, cwd=tmp)
+            self.assertEqual(code, 0, "stderr=%r" % err)
+            self.assertEqual(out.replace("\r\n", "\n"), "caught\nafter\n")
+
     def test_bru_imports_still_work_on_both_native_tiers(self):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "lib.bru").write_text(LIB, encoding="utf-8")

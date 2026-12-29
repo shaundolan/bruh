@@ -694,6 +694,14 @@ pub struct Vm {
     call_stack: Vec<CallFrame>,
     loop_stack: Vec<LoopCtx>,
     try_stack: Vec<TryCtx>,
+    // While an imported program runs (exec_use's nested execute), this
+    // is the try_stack length at import entry. A try frame from before
+    // the import must NOT be handled by the nested loop: its handler_pc
+    // indexes the importing code, not the imported code. Such errors
+    // propagate to the caller's dispatch loop, which jumps to the
+    // handler in the right instruction stream (host parity: the host
+    // inlines the import, so try { use ... } fallback catches there).
+    import_try_floor: Option<usize>,
     budget: Option<u64>,
     ticks: u64,
     fn_table: Vec<FnTemplate>,
@@ -740,6 +748,7 @@ impl Vm {
             call_stack: Vec::new(),
             loop_stack: Vec::new(),
             try_stack: Vec::new(),
+            import_try_floor: None,
             budget,
             ticks: 0,
             fn_table: Vec::new(),
@@ -1177,6 +1186,12 @@ impl Vm {
             .or_else(|| full.parent().map(|p| p.to_path_buf()))
             .unwrap_or_else(|| PathBuf::from("."));
         let saved_base = mem::replace(&mut self.base_dir, next_base);
+        // Try-frame floor: frames pushed before this import belong to
+        // the importing code and must be handled by its dispatch loop
+        // (see the import_try_floor doc on the struct). Restored on
+        // every path so nested imports compose.
+        let floor = self.try_stack.len();
+        let saved_floor = mem::replace(&mut self.import_try_floor, Some(floor));
         // Compile with a fresh Compiler: compile_stmt_list (NOT
         // compile_program, which sets propagate=true) so the imported
         // statements discard their values like the host's inline
@@ -1192,11 +1207,15 @@ impl Vm {
         // sequence (host budget-shared parity for free).
         let out = self.execute(&code);
         self.base_dir = saved_base;
-        // Discard the imported program's value (host parity: run()
-        // returns None from exec_use). Edge divergence: a top-level
-        // `return` inside an imported file surfaces here as Ok(value)
-        // and is discarded, while the host propagates the signal.
-        let _ = out;
+        self.import_try_floor = saved_floor;
+        // Propagate runtime errors from the imported program on every
+        // path (host/AST parity: exec_use lets them escape; try/break
+        // around `use` and budget errors must see them too). The
+        // imported program's value itself is discarded (host parity:
+        // run() returns None from exec_use). Edge divergence: a
+        // top-level `return` inside an imported file surfaces here as
+        // Ok(value) and is discarded, while the host propagates it.
+        out?;
         Ok(())
     }
 
@@ -1346,6 +1365,14 @@ impl Vm {
                     match self.try_stack.last() {
                         None => return Err(e),
                         Some(ctx) => {
+                            if let Some(floor) = self.import_try_floor {
+                                if self.try_stack.len() <= floor {
+                                    // Every live frame predates the import;
+                                    // the handler pc belongs to the importing
+                                    // code, so let the caller's loop catch.
+                                    return Err(e);
+                                }
+                            }
                             if ctx.mark.call_stack_len < d {
                                 return Err(e);
                             }

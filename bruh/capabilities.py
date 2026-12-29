@@ -6,6 +6,7 @@ statement, and only capabilities present in this registry can be granted.
 That two-sided gate is the safety model.
 """
 
+import copy
 import datetime
 import time
 
@@ -34,6 +35,12 @@ def default_registry(store=None, flow_policy=None):
     Ownership: a registry owns the store it was built with. Reusing one
     registry across interpreters shares its memory and its audit-visible
     capability state; that is deliberate sharing, not a leak.
+
+    Values cross the channel by deep copy in both directions: `remember`
+    stores a copy (a program cannot mutate its own reference after the
+    write or after the flow-policy check), and `recall` returns a copy
+    (a program granted only `recall` cannot mutate the store through a
+    recalled value).
     """
     registry = {}
     memory = store if store is not None else {}
@@ -47,14 +54,20 @@ def default_registry(store=None, flow_policy=None):
             # Trust model 4 (verification is independent): the host, not the
             # program, decides whether this write may enter persistent memory.
             raise _err("the host flow policy rejected this remember() write", line)
-        memory[key] = value
+        # Store a deep copy: the caller may keep its own reference to a
+        # mutable value and change it after the check (or after this write),
+        # which must never reach persistent memory.
+        memory[key] = copy.deepcopy(value)
         return "ok"
 
     def recall(args, line):
         if len(args) != 1:
             raise _err("recall(key) takes 1 argument", line)
         key = args[0]
-        return memory.get(key if isinstance(key, str) else str(key), None)
+        stored = memory.get(key if isinstance(key, str) else str(key), None)
+        # Hand back a deep copy: a recalled mutable value must not alias
+        # the store, or a program granted only recall could mutate memory.
+        return copy.deepcopy(stored)
 
     def now(args, line):
         if args:

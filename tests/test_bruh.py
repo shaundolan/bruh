@@ -823,6 +823,56 @@ fn f(input) {
         # Only the host-approved write reached persistent memory, even
         # though the candidate held both capabilities.
         self.assertEqual(store, {"fresh:seed": [41]})
+    def test_memory_channel_copies_values_in_both_directions(self):
+        # Peer review: remember stored the caller's mutable object and
+        # recall handed it back by reference, so a program could mutate
+        # persistent memory after the flow-policy check - or with only
+        # recall granted. The channel now copies in both directions.
+        store = {}
+        reg = default_registry(store=store,
+                               flow_policy=lambda key, value: True)
+        interp = Interpreter(reg)
+        result = interp.run_source("""
+capability remember
+capability recall
+remember("fresh:alias", [1, 2])
+let xs = recall("fresh:alias")
+xs[0] = 99
+let ys = recall("fresh:alias")
+ys[1] = 77
+recall("fresh:alias")
+""")
+        self.assertEqual(result, [1, 2])
+        self.assertEqual(store, {"fresh:alias": [1, 2]})
+
+    def test_flow_policy_check_cannot_be_undone_by_later_mutation(self):
+        # The policy sees the value at write time; mutating the program's
+        # own reference afterwards must not reach persistent memory.
+        store = {}
+        reg = default_registry(store=store,
+                               flow_policy=lambda key, value: True)
+        interp = Interpreter(reg)
+        interp.run_source("""
+capability remember
+let zs = [1]
+remember("fresh:mut", zs)
+zs[0] = 9
+""")
+        self.assertEqual(store, {"fresh:mut": [1]})
+
+    def test_registry_channel_copies_values_directly(self):
+        # Same guarantee at the registry level, without the interpreter:
+        # a host-side object handed to remember cannot alias the store.
+        store = {}
+        reg = default_registry(store=store)
+        original = [1, 2]
+        reg["remember"](["fresh:direct", original], 0)
+        original.append(3)
+        self.assertEqual(store["fresh:direct"], [1, 2])
+        recalled = reg["recall"](["fresh:direct"], 0)
+        recalled.append(99)
+        self.assertEqual(store["fresh:direct"], [1, 2])
+
 
 
 class TestIntentVerification(unittest.TestCase):

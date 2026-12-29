@@ -1100,6 +1100,10 @@ struct Engine {
     frames: Vec<Frame>,
     loop_depth: usize,
     call_depth: usize,
+    // Queue-16: mirrors host Interpreter.functions (interpreter.py 107,
+    // 367-368) - user function names in EXECUTION order, deduped by name.
+    // Feeds the describe() builtin.
+    declared_fns: Vec<String>,
 }
 
 impl Engine {
@@ -1108,6 +1112,7 @@ impl Engine {
             frames: vec![Rc::new(RefCell::new(Vec::new()))],
             loop_depth: 0,
             call_depth: 0,
+            declared_fns: Vec::new(),
         }
     }
 
@@ -1267,6 +1272,11 @@ impl Engine {
                     vcode: None,
                 });
                 self.define(name, Value::Fn(f));
+                // Host mirror: exec_fn appends user function names in
+                // execution order, deduped by name (interpreter.py 367-368).
+                if !self.declared_fns.iter().any(|n| n == name) {
+                    self.declared_fns.push(name.clone());
+                }
                 Ok(Ctrl::Normal)
             }
             Stmt::Return(expr, ln) => {
@@ -1461,7 +1471,8 @@ impl Engine {
             vals.push(self.eval(a)?);
         }
         if is_builtin_name(name) {
-            return call_builtin(name, vals, line, &mut |f, a| self.call_function(f, a));
+            let declared = self.declared_fns.clone();
+            return call_builtin(name, vals, line, &declared, &mut |f, a| self.call_function(f, a));
         }
         // Builtins take precedence, then user functions; a
         // non-function binding under the same name is skipped
@@ -1589,17 +1600,92 @@ fn is_builtin_name(name: &str) -> bool {
     matches!(
         name,
         "print" | "str" | "len" | "num" | "error" | "map" | "filter" | "reduce" | "keys"
-            | "sort" | "range"
+            | "sort" | "range" | "describe" | "audit"
     )
+}
+
+// The host's complete builtin set (interpreter.py builtins dict, probe-
+// pinned via describe()): after describe/audit landed natively the engine
+// implements exactly this set, so describe() reports the native engine's
+// own builtins honestly and matches the host byte-for-byte.
+const HOST_BUILTINS: &[&str] = &[
+    "audit", "describe", "error", "filter", "keys", "len", "map", "num",
+    "print", "range", "reduce", "sort", "str",
+];
+
+// Python json.dumps(obj, indent=2) shape for the describe() payload:
+// fixed key order from interpreter.py 280-290, empty lists collapse to
+// "[]", non-empty lists render one item per line at two 2-space indents,
+// and there is no trailing newline (print() supplies it). agents/intents/
+// goals/capabilities are always empty natively: those statements are not
+// ported yet, so a program using them cannot reach describe().
+fn describe_json(declared: &[String]) -> String {
+    let mut s = String::from(
+        "{\n  \"language\": \"bruh\",\n  \"version\": \"0.3\",\n  \"agents\": [],\n  \"intents\": [],\n  \"goals\": [],\n  \"capabilities\": [],\n",
+    );
+    push_json_string_list(&mut s, "functions", declared, true);
+    let builtins: Vec<String> = HOST_BUILTINS.iter().map(|b| b.to_string()).collect();
+    push_json_string_list(&mut s, "builtins", &builtins, false);
+    s.push('}');
+    s
+}
+
+fn push_json_string_list(s: &mut String, key: &str, items: &[String], more_keys_follow: bool) {
+    s.push_str("  \"");
+    s.push_str(key);
+    s.push_str("\": ");
+    if items.is_empty() {
+        s.push_str("[]");
+    } else {
+        s.push_str("[\n");
+        let last = items.len() - 1;
+        for (i, item) in items.iter().enumerate() {
+            s.push_str("    ");
+            s.push_str(&json_quote(item));
+            if i < last {
+                s.push(',');
+            }
+            s.push('\n');
+        }
+        s.push_str("  ]");
+    }
+    if more_keys_follow {
+        s.push_str(",\n");
+    } else {
+        s.push('\n');
+    }
+}
+
+// JSON string escaping per json.dumps defaults (ensure_ascii): quotes and
+// backslashes escaped, control characters as lowercase \uXXXX.
+fn json_quote(item: &str) -> String {
+    let mut out = String::with_capacity(item.len() + 2);
+    out.push('"');
+    for c in item.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 // The single builtin implementation. `invoke` runs a user function with
 // the given arguments; it is the only way map/filter/reduce touch
 // closures, so builtin behavior is identical in the AST engine and the VM.
+// `declared` is the engine's user-function registry (execution order,
+// deduped) and feeds describe(); the VM passes its own registry in.
 fn call_builtin(
     name: &str,
     vals: Vec<Value>,
     line: usize,
+    declared: &[String],
     invoke: &mut dyn FnMut(&Rc<FnDef>, Vec<Value>) -> Result<Value, RuntimeError>,
 ) -> Result<Value, RuntimeError> {
     match name {
@@ -1674,6 +1760,24 @@ fn call_builtin(
                 ));
             }
             Err(RuntimeError::new(stringify(&vals[0]), line))
+        }
+        // Queue-16 parity builtins. describe() renders the host's exact
+        // json.dumps(obj, indent=2) shape (interpreter.py 183-185, 280-290);
+        // audit() returns the audit log, which is empty until capability and
+        // goal statements land natively (queue 17) - the host's log is also
+        // empty for every program the native tiers can parse (probe-pinned).
+        "describe" | "audit" => {
+            if !vals.is_empty() {
+                return Err(RuntimeError::new(
+                    format!("{}() takes 0-0 arguments, got {}", name, vals.len()),
+                    line,
+                ));
+            }
+            if name == "describe" {
+                Ok(Value::Str(describe_json(declared)))
+            } else {
+                Ok(Value::List(Vec::new()))
+            }
         }
         "map" | "filter" | "reduce" => {
             let (min_args, max_args) = if name == "reduce" { (2, 3) } else { (2, 2) };

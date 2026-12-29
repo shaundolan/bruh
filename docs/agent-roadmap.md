@@ -405,19 +405,36 @@ Increments so far:
   deterministic snapshots. The spec's equality section was corrected
   to match the oracle: NaN never compares equal to anything,
   including itself.
-- [ ] Increment 2: port `describe` and `audit` natively. These need
-  introspection state carried through both tiers; roadmap 359-360
-  still lists them unported and they remain the next parity frontier
-  ahead of the native agent runtime (queue 17).
+- [x] Increment 2: ported `describe` and `audit` natively. Probe-first,
+  the host semantics were pinned verbatim: `describe()` reproduces the
+  `json.dumps(indent=2)` shape exactly, its function list tracks
+  execution-order declarations deduped by name (dead-branch
+  declarations never register), and `audit()` prints an empty list
+  until capability/goal events exist. Both native tiers now carry a
+  declared-function registry appended when a function declaration
+  actually executes (AST: `Stmt::Fn`, VM: `MakeFn`), mirroring the
+  host's `exec_fn` semantics, and both builtins live in the shared
+  `call_builtin` with the host's arity wording. The native builtin
+  set is now exactly the host's 13 names, so `describe()` reports
+  the engine's own builtins honestly. Two new differential fixtures
+  (`describe_semantics`, `error_describe_arity`); harness at 24/24.
+  The audit log stays empty on every tier for any program the native
+  parser accepts - capability/goal statements are queue 17 territory.
 
 **Exit**: every conformance-relevant semantic the native runtime
 claims is pinned by a fixture, the differential harness stays green
 across host, AST and VM tiers, and no parity claim rests on untested
 assumption.
 
-**Status**: in progress - increment 1 complete (22/22 fixtures,
-five parity fixes, probes and fixtures committed); `describe`/`audit`
-still unported pending increment 2.
+**Status**: complete - exit criteria met. Both increments landed:
+comparison/equality/float-rendering parity (increment 1) and
+`describe`/`audit` self-introspection (increment 2). The differential
+harness runs 24/24 fixtures three-way byte-identical (host, native
+AST, native VM) with deterministic snapshots, and every parity claim
+rests on a pinned fixture. The native tier implements exactly the
+host's 13 builtins; `use`/`agent`/`goal`/`intent`/`capability`
+statements remain a declared divergence (native refuses them) until
+the native agent runtime lands in queue 17.
 
 ## How to decide whether bruh is earning its place
 

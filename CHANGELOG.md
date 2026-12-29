@@ -39,6 +39,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Native `describe()` and `audit()` builtins (queue 16, increment 2):
+  both native tiers (AST engine and bytecode VM) gained a
+  declared-function registry appended when a function declaration
+  actually executes - deduped by name, dead branches never register -
+  mirroring the host interpreter's semantics. `describe()` reproduces
+  the host's `json.dumps(indent=2)` output byte-for-byte including the
+  13-name builtin list (now exactly matching the host's set),
+  `audit()` returns an empty log for any program the native parser
+  accepts, and arity errors use the host's wording verbatim
+  (`describe() takes 0-0 arguments, got 1`). Pinned probe-first and
+  locked in two new differential fixtures (`describe_semantics`,
+  `error_describe_arity`); the harness now runs 24/24 fixtures
+  byte-identical across host, native AST and native VM tiers with
+  deterministic snapshots.
 - Queue 15 increment 5: execution snapshots (IR-3) in the VM
   tier. `--snapshot-out PATH --snapshot-each N` append one JSON
   object per line capturing full machine state before every Nth

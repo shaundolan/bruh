@@ -52,6 +52,10 @@ FIXTURES = [
     os.path.join(ROOT, "native", "fixtures", "comparison_semantics.bru"),
     os.path.join(ROOT, "native", "fixtures", "float_rendering.bru"),
     os.path.join(ROOT, "native", "fixtures", "error_compare_mixed.bru"),
+    # Queue-16 increment 2: describe()/audit() self-introspection pinned
+    # probe-first (json.dumps shape, dedup, dead-branch exclusion, arity).
+    os.path.join(ROOT, "native", "fixtures", "describe_semantics.bru"),
+    os.path.join(ROOT, "native", "fixtures", "error_describe_arity.bru"),
 ]
 
 

@@ -565,6 +565,9 @@ pub struct Vm {
     budget: Option<u64>,
     ticks: u64,
     fn_table: Vec<FnTemplate>,
+    // Queue-16: mirrors host Interpreter.functions via MakeFn execution
+    // (execution order, deduped); feeds the shared describe() builtin.
+    declared_fns: Vec<String>,
     // IR-3 execution snapshots: writer + cadence + counters. snap_each
     // is 0 when snapshots are off; snap_seq numbers the emitted records
     // from 0; snap_count counts dispatches so records land every
@@ -586,6 +589,7 @@ impl Vm {
             budget,
             ticks: 0,
             fn_table: Vec::new(),
+            declared_fns: Vec::new(),
             snap_writer: None,
             snap_each: 0,
             snap_seq: 0,
@@ -997,10 +1001,11 @@ impl Vm {
                     // invoke runs user functions through the VM's own
                     // run_function, so map/filter/reduce work over closures
                     // in both tiers.
+                    let declared = self.declared_fns.clone();
                     let mut invoke = |f: &Rc<FnDef>, a: Vec<Value>| -> Result<Value, RuntimeError> {
                         self.run_function(f, a)
                     };
-                    call_builtin(&name, vals, ln, &mut invoke)?
+                    call_builtin(&name, vals, ln, &declared, &mut invoke)?
                 } else {
                     match self.lookup_fn(&name) {
                         Some(f) => self.run_function(&f, vals)?,
@@ -1016,6 +1021,12 @@ impl Vm {
             }
             Instr::MakeFn(idx) => {
                 let t = self.fn_table[idx].clone();
+                // Queue-16: record the declaration when it EXECUTES (host
+                // exec_fn appends at run time, deduped by name), so dead
+                // branches stay out of describe() just like on the host.
+                if !self.declared_fns.iter().any(|n| *n == t.name) {
+                    self.declared_fns.push(t.name.clone());
+                }
                 let f = Rc::new(FnDef {
                     name: t.name.clone(),
                     params: t.params.clone(),

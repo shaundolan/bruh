@@ -1,0 +1,13 @@
+# Queue-16 parity fixture: describe()/audit() self-introspection pinned
+# probe-by-probe against the host before landing. Covers the host's
+# json.dumps(indent=2) rendering, user-function tracking in execution
+# order, dedup by name, dead-branch exclusion (host exec_fn only appends
+# when a declaration RUNS), and the empty audit log.
+fn add(a, b) { return a + b }
+fn add(a, b) { return a + b }
+print(add(1, 2))
+if false {
+  fn dead(x) { return x }
+}
+print(describe())
+print(audit())

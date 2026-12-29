@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `bruh compile <program.bru> [--output PATH]`: the native executable now embeds the self-hosted toolchain (bruh0 + compile0 via include_str!) and compiles a bruh source file to IR without running it. IR goes to stdout or --output; compile errors exit 1 with stderr text; usage and file errors exit 2; CRLF input is normalized. New suite native/test_cli_compile.py (7 tests), including byte-for-byte agreement with the agent protocol's bru_compile. Queue 18 endgame; preview of queue 21.
 - Native stage-two compiler self-hosting (queue 18, increment 3):
   `bru_compile` of `compile0.bru`'s own source produces valid IR,
   and that compiled compiler runs - executed by `irrun0.bru` - and

@@ -2978,6 +2978,123 @@ fn run_verify(args: &[String]) -> ! {
 }
 
 // ---------------------------------------------------------------------------
+// compile subcommand (queue 18 preview of queue 21)
+// ---------------------------------------------------------------------------
+
+// The native exe embeds the stage-two toolchain, so 'bruh compile' is
+// self-contained: no Python, no runtime file discovery beyond the one
+// program being compiled. bruh0 provides the interpreter surface
+// compile0.bru needs; compile0 turns bruh source into IR text.
+const BRUH0_SRC: &str = include_str!("../../../selfhost/bruh0.bru");
+const COMPILE0_SRC: &str = include_str!("../../../selfhost/compile0.bru");
+
+fn run_compile(args: &[String]) -> ! {
+    let usage = "usage: bruh compile <program.bru> [--output PATH]";
+    let mut path: Option<String> = None;
+    let mut out_path: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--output" {
+            if i + 1 >= args.len() {
+                eprintln!("{}", usage);
+                exit(2);
+            }
+            if out_path.is_some() {
+                eprintln!("Error: --output given more than once");
+                eprintln!("{}", usage);
+                exit(2);
+            }
+            out_path = Some(args[i + 1].clone());
+            i += 2;
+        } else if args[i].starts_with("--") {
+            eprintln!("Error: unknown flag {}", args[i]);
+            eprintln!("{}", usage);
+            exit(2);
+        } else if path.is_none() {
+            path = Some(args[i].clone());
+            i += 1;
+        } else {
+            eprintln!("Error: unexpected argument {}", args[i]);
+            eprintln!("{}", usage);
+            exit(2);
+        }
+    }
+    let path = match path {
+        Some(p) => p,
+        None => {
+            eprintln!("{}", usage);
+            exit(2);
+        }
+    };
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("Error: cannot read {}: {}", path, e);
+            exit(2);
+        }
+    };
+    // Embed the source as one bruh string literal. CRLF input is
+    // normalized to LF so the literal stays on a single driver line.
+    let mut esc = String::new();
+    for c in text.chars() {
+        match c {
+            '\\' => esc.push_str("\\\\"),
+            '"' => esc.push_str("\\\""),
+            '\n' => esc.push_str("\\n"),
+            '\r' => {}
+            _ => esc.push(c),
+        }
+    }
+    let driver = format!(
+        "{}\n{}\nprint(bru_compile(\"{}\"))\n",
+        BRUH0_SRC, COMPILE0_SRC, esc
+    );
+    let toks = match tokenize(&driver) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("Error: embedded toolchain failed to tokenize: {}", e);
+            exit(1);
+        }
+    };
+    let stmts = match Parser::new(toks).parse_program() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Error: embedded toolchain failed to parse: {}", e);
+            exit(1);
+        }
+    };
+    // Run on the VM tier with print capture, so the IR never leaks to
+    // stdout until this function decides where it goes.
+    let mut vm = vm::Vm::new(None);
+    vm.set_capture_prints();
+    if let Err(err) = vm.run_program(&stmts) {
+        eprintln!("Error: {}", err);
+        exit(1);
+    }
+    // The driver prints exactly one line: the IR, or a compile-error
+    // string. An empty program compiles to empty IR.
+    let prints = vm.prints_since(0);
+    let ir = prints.last().cloned().unwrap_or_default();
+    if ir.starts_with("compile error:") {
+        eprintln!("{}", ir);
+        exit(1);
+    }
+    match out_path {
+        Some(p) => match fs::write(&p, ir + "\n") {
+            Ok(_) => exit(0),
+            Err(e) => {
+                eprintln!("Error: cannot write {}: {}", p, e);
+                exit(2);
+            }
+        },
+        None => {
+            println!("{}", ir);
+            exit(0);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
 
@@ -2987,7 +3104,8 @@ fn main() {
     // selects the bytecode VM (IR-2), --budget N enables VM-enforced
     // instruction budgets (native-only; the host has no budget), and
     // --snapshot-out/--snapshot-each turn on VM IR-3 snapshots.
-    let usage = "usage: bruh [--vm] [--budget N] [--snapshot-out PATH] [--snapshot-each N] <program.bru>";
+    let usage = "usage: bruh [--vm] [--budget N] [--snapshot-out PATH] [--snapshot-each N] <program.bru> \
+                 | bruh compile <program.bru> [--output PATH]";
     let mut use_vm = false;
     let mut budget: Option<u64> = None;
     let mut snap_out: Option<String> = None;
@@ -3010,6 +3128,13 @@ fn main() {
     // tier and an embedder-owned capability registry (AU-1).
     if raw.first().map(|s| s == "agent").unwrap_or(false) {
         agent::run_agent(&raw[1..]);
+    }
+    // 'bruh compile <program.bru> [--output PATH]' compiles a bruh
+    // source file with the embedded stage-two compiler (queue 18) and
+    // writes the IR to stdout or to PATH. Compile errors exit 1;
+    // usage and file errors exit 2. This never runs the program.
+    if raw.first().map(|s| s == "compile").unwrap_or(false) {
+        run_compile(&raw[1..]);
     }
     let mut i = 0;
     while i < raw.len() {

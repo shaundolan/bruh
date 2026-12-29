@@ -325,6 +325,52 @@ only at call boundaries, so at top level a condition's residue simply
 accumulates (harmless today, but the native core's tagged, typed
 condition values remove the class of problem entirely).
 
+### The `compile` subcommand (queue 18 endgame, preview of queue 21)
+
+The toolchain now has a front door. The native executable grew a
+`compile` subcommand:
+
+```
+bruh compile <program.bru> [--output PATH]
+```
+
+It reads one bruh source file, runs it through the full self-hosted
+toolchain, and writes the resulting IR - to stdout, or to a file with
+`--output`. It never runs the program; it compiles it. That is the
+distinction queue 21 will widen, and the honest starting line for it.
+
+How it works, and why this shape:
+
+- The toolchain is embedded in the executable (`include_str!` of
+  `selfhost/bruh0.bru` and `selfhost/compile0.bru` at build time), so
+  the binary is self-contained: no runtime file discovery beyond the
+  one file being compiled. `bruh.exe` alone can compile - the first
+  concrete step toward "No Python installation. No pip. No virtual
+  environment."
+- The user source is escaped into a bruh string literal (backslash,
+  quote, newline; CRLF input is normalized by dropping `\r`), appended
+  to a driver program `BRUH0 + COMPILE0 + print(bru_compile(...))`, and
+  run through the existing VM tier with print capture on. The captured
+  output is the IR; nothing leaks to stdout from the toolchain itself.
+- Exit codes follow the CLI conventions established by `inspect`,
+  `verify`, and `agent`: 0 on success; 1 with a `compile error: ...`
+  message on stderr when the compiler rejects the source (the file is
+  never written); 2 for usage and file errors.
+
+Honest limitations, stated where they will be found: the compiled
+output covers exactly the subset compile0 supports today (arithmetic,
+comparisons, strings, lists, maps, let/if/while/for, fns with
+recursion, `#` comments) - syntax outside that subset fails with the
+compiler's own error text, e.g. `compile error: unexpected statement
+token { at 6`. And the IR is textual, interpreted by irrun0; queue 21
+is where it becomes machine code. `native/test_cli_compile.py` (seven
+tests) pins the golden IR, byte-for-byte agreement with the agent
+protocol's `bru_compile` on five fixtures, the `--output` contract,
+the compile-error and exit-code behavior, empty-source handling, CRLF
+normalization, and the usage-error paths. The full battery stays
+green: 32/32 differential, 13 IR, 19 agent, 5 stage-two, 9 compile0,
+7 CLI-compile, plus the Python suites (309 + 21).
+
 ### What the failure tells the native design
 
 The root cause is untyped structural dispatch: values carry no type

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The native VM preserves caller scopes and loop state across returns
+  and caught errors. A budget of N permits N dispatches. The CLI
+  rejects a budget without `--vm` and a cadence without an output file.
+- Both native tiers retain sibling values during nested assignments
+  and apply the last value of a repeated map key in its first position.
+- Trace readers preserve UTF-8 and large finite float values. Snapshot
+  write and flush failures now fail the run.
+
 - Legacy-checkpoint replay drift (queue 12): attempt records gained
   `belief`/`assumption_belief` fields after the committed reconcile
   checkpoint was written, so `driver.py replay` reported false drift.
@@ -39,13 +47,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Native `bruh verify` subcommand (queue 17, increment 2): replays a
-  program with cadence-1 snapshots and checks every IR-3 evidence
-  record (pc, instruction, ticks) against the live dispatch timeline;
-  cadence and budget are inferred from the evidence, a replay error at
-  the evidence boundary is a note rather than a failure, and the tick
-  counter now advances on every dispatch so un-budgeted evidence can
-  be placed on the timeline.
+- Native `bruh verify` compares each IR-3 sample and the v2 end record
+  against a fresh execution. Only a matching successful run exits zero.
+  Legacy traces remain readable with `inspect`. Regenerate them with
+  `--snapshot-out` to verify. Traces now contain printed output and
+  final visible state. Handle them as private data.
 - Native `bruh inspect` subcommand (queue 17, increment 1): reads
   IR-3 snapshot JSONL files written by the VM tier and renders
   deterministic machine-state evidence - the last record by default,

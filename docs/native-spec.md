@@ -192,24 +192,47 @@ what the conformance fixtures exercise.
 
 ### 3.3 Snapshots (clause IR-3)
 
-An execution snapshot captures: instruction pointer, call stack,
-value stack, variable environments, VM counters, and capability
-grant state - serializable under VR-3. Snapshots are the native
-foundation for `replay` and for the experiment runner's checkpoint
-semantics; the schema-1/2 checkpoint work (queue 12/PR #1) is the
-template for what must round-trip.
+A resumable execution snapshot must preserve the instruction pointer,
+control stacks, value stack, variable environments, VM counters and
+host grant state under VR-3. That remains a design goal. The current
+implementation produces a deterministic trace for inspection and
+re-execution from the beginning. It cannot restore a suspended VM.
 
-`bruh inspect <snapshots.jsonl> [--seq N | --all]` reads these
-records back through a hand-rolled, strict JSON reader and renders
-deterministic summaries: the last record by default, `--seq N` for
-a specific record, `--all` for a per-dispatch trace. It never
-executes bruh code, so evidence from budget-trapped or trapped runs
-remains inspectable; this is the reader side of the VR-3 contract
-and the precursor to `replay` (queue 17). `bruh verify
-<program.bru> <snapshots.jsonl>` closes the loop: it replays the
-program with cadence-1 snapshots and checks every recorded dispatch
-against the live run; cadence and budget come from the evidence
-itself.
+#### Current CLI contract
+
+- `--vm --budget N` allows N instruction dispatches, including zero.
+  The next dispatch fails before incrementing the counter. Without
+  `--vm`, the CLI rejects `--budget`. Builtin work and host resources
+  need separate limits.
+- `--vm --snapshot-out PATH [--snapshot-each N]` creates or replaces
+  PATH. N defaults to 1 and must be positive. Every Nth dispatch
+  emits the pre-instruction state. Sample sequence numbers start
+  at zero and ticks start at one.
+- The last JSONL line has `end: 2`, `each`, `ticks`, `budget`, `error`
+  (null on success), `prints` (ordered strings) and the final visible
+  stack, frames, calls, loops, traps and grants. It has no sample
+  sequence number. It is emitted even for zero samples and runtime
+  failures. Parse failures occur before recording. Write or flush
+  failures fail the run. Treat traces as private program data.
+- `bruh inspect <snapshots.jsonl> [--seq N | --all]` reads the last
+  sample, one numbered sample, or all samples without executing code.
+  It reports the end summary when present unless selecting a specific
+  sample. Legacy sample-only traces remain inspectable.
+- `bruh verify <program.bru> <snapshots.jsonl>` executes the program
+  using the recorded budget and cadence. It compares all sample lines
+  and the end record in canonical writer format, including field order
+  and spacing, ignoring platform line endings. Regenerate legacy
+  traces with `--snapshot-out` before verification. Replay suppresses
+  program prints. Exit 0 requires a match and successful execution.
+  A matching failed run reports `trace matched, execution failed` and
+  exits 1. Mismatch or invalid evidence also exits 1 with a diagnostic.
+  Usage and file-open errors exit 2.
+
+A trace match is limited to the recorded observations. Distinct
+sources may yield identical observations. The evidence supplies the
+replay settings and cannot establish provenance, constrain untrusted
+code or authorize effects. See the [IR-2 and IR-3 review](bruh-ir2-ir3-review.md)
+for the remaining conformance gates.
 
 ## 4. Authority boundary clauses
 

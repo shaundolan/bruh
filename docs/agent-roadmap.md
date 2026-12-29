@@ -28,6 +28,34 @@ Use [Bashar's five steps](https://www.bashar.org/formula) as creative guidance. 
 
 For each experiment, record **question, predicted benefit, smallest test, contrary evidence, decision**. Prefer a short trace over a narrative about the agent's inner state. When two options are equally promising, choose the cheaper reversible one. Never turn enthusiasm into additional authority, silently weakened checks or indefinite retries.
 
+### Design the compiler for a person and an agent working together
+
+Carry this question from the parser through bytecode, optimization and
+native code generation. Can a person see what changed and why it matters,
+and can an agent find the responsible operation, try a repair and check
+it with less work? Apply the Formula to a real engineering experiment.
+
+1. **Follow the question that excites you.** Start with one costly handoff.
+   For example, a reviewer sees a changed result and the agent needs the
+   smallest piece of evidence that explains it.
+2. **Take the idea through a complete demonstration.** Preserve a link from
+   source span to operation and generated code range. Use it for a readable
+   explanation and a structured first-difference report. Show the change,
+   check the repair and rerun the independent oracle. Include a failed
+   attempt and a denied effect.
+3. **Let the evidence decide.** Compare correct repairs per task, human
+   review steps, cold and incremental build time, execution time, peak
+   memory, trace bytes and actual model usage when available. Keep the
+   simplest design that helps. Record lost visibility as a cost. Retire
+   an exciting optimization if it hides an effect or changes the answer.
+
+Keep authority with the host. A compiler may simplify operations only
+while preserving observable behavior, budget rules, source attribution
+and the ordered effect checks. Never let a program's declared intent
+stand in for the independent checks. See the [first compiler experiment](bruh-ir2-ir3-review.md#first-compiler-experiment)
+and run `python native/run_differential.py --trace-report` to reproduce
+the current evidence-size baseline.
+
 ## Review of the current implementation
 
 Reviewed the Python runtime, JSON-lines path, calculators, module handling, example, tests and bootstrap driver. On Windows with Python 3.12.10, the direct suite passed 92 tests. These observations distinguish reproduced behavior from code review.
@@ -331,15 +359,12 @@ differentially tested.
 ### 15 | Native bootstrap runtime: `bruh.exe` without Python | platform
 
 A zero-dependency Rust crate at `native/bruh` runs `.bru`
-programs with no Python at runtime. Queue 15 is complete:
-the AST-walking stage serves as the debug-parity stage the
-spec permits, the bytecode VM (IR-2) carries VM-enforced
-budgets behind `--vm`/`--budget`, and execution snapshots
-(IR-3) serialize full VM state to deterministic JSONL via
-`--snapshot-out`/`--snapshot-each`. The Python implementation
-stays untouched as the oracle: `native/run_differential.py`
-runs every fixture through both engines and requires
-byte-identical output.
+programs with no Python at runtime. The AST-walking stage supports
+debugging, the bytecode VM (IR-2) enforces instruction budgets and
+execution traces (IR-3) capture sampled VM state in deterministic
+JSONL. The Python implementation remains the behavioral oracle.
+The [combined IR-2 and IR-3 review](bruh-ir2-ir3-review.md) tracks the
+remaining architecture exit checks.
 
 - [x] Increment 1: arithmetic, strings, map literals and
   insertion-ordered map rendering - including the `{a: 1}` and
@@ -360,22 +385,13 @@ byte-identical output.
 - [x] Bytecode VM (IR-2): instruction inventory and VM-enforced
   budgets done behind `--vm`/`--budget`, differential suite now
   three-way (oracle/AST/VM), 19/19 byte-identical.
-- [x] Execution snapshots (IR-3): `--snapshot-out`/`--snapshot-each`
-  serialize full VM state to deterministic JSONL - machine state
-  recorded per dispatch, flushed on every exit path - and the
-  differential harness folds snapshot determinism into the PASS
-  criterion: 19/19 fixtures three-way byte-identical with
-  byte-identical snapshot files across paired runs.
+- [x] Execution traces (IR-3) record deterministic dispatch samples
+  and a v2 end record. The harness checks that recording preserves
+  process behavior and produces identical files across paired runs.
 
-**Exit**: `bruh.exe` executes the conformance subset
-byte-identically with no Python in the chain, then carries
-VM-enforced budgets and snapshots.
-
-**Status**: complete - exit criteria met. The VM tier and
-budgets landed in increment 4, execution snapshots in
-increment 5, and the differential harness now requires
-19/19 fixtures three-way byte-identical with deterministic
-snapshot files across paired runs.
+The initial VM and tracing increments shipped. Full
+bootstrap parity, classified resource limits and fresh-process
+restore remain open. See section 7 of `native-architecture.md`.
 
 ### 16 | Language parity with the conformance suite | platform
 
@@ -454,14 +470,12 @@ in dependency order.
   over evidence produced by runs that hit a budget error or trap;
   malformed records are reported with the offending line number.
   The `inspect` verb is now real over the queue-15 evidence format.
-- [x] Increment 2: `bruh verify <program.bru> <snapshots.jsonl>` -
-  replays the program with cadence-1 snapshots and checks every
-  recorded dispatch (pc, instruction, ticks) against the live run;
-  cadence and budget are taken from the evidence, and a replay
-  that ends in an error is a note rather than a failure when the
-  evidence ends there (budget traps and traps legitimately
-  truncate the trace). This is the seed of `replay`: evidence now
-  round-trips through a native re-execution.
+- [x] Increment 2. `bruh verify <program.bru> <snapshots.jsonl>`
+  re-executes with the recorded settings and compares all samples,
+  final visible state, output and outcome. Successful verification
+  requires successful execution. Older sample-only traces remain
+  inspectable. See [the CLI contract](native-spec.md#33-snapshots-clause-ir-3).
+
 - [ ] Parse `agent`/`goal`/`intent`/`capability` statements natively
   so the snapshot `grants` field, `describe()` capability list and
   `audit()` carry real state instead of staying empty.
@@ -471,10 +485,10 @@ in dependency order.
 core with no Python in the chain, capability enforcement is
 VM-side, and execution evidence round-trips through replay.
 
-**Status**: in progress - increments 1-2 complete (`inspect`
-reads IR-3 JSONL; `verify` replays a program natively and checks
-recorded dispatches against the live run; run mode and the
-24-fixture differential harness unaffected).
+Increments 1 and 2 support inspection and comparison of
+recorded observations. The differential harness covers 29 fixtures.
+Run `python native/test_ir.py` for control flow, budgets and evidence
+regressions.
 
 ## How to decide whether bruh is earning its place
 

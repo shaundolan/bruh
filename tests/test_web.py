@@ -265,11 +265,14 @@ class TestHTTP(unittest.TestCase):
         cls.manager.shutdown_all()
         cls.server.server_close()
 
-    def _post(self, body, raw=False):
+    def _post(self, body, raw=False, headers=None):
         data = body if raw else json.dumps(body).encode("utf-8")
+        hdrs = {"Content-Type": "application/json"}
+        if headers:
+            hdrs.update(headers)
         request = urllib.request.Request(
             "http://127.0.0.1:%d/api" % self.port, data=data,
-            headers={"Content-Type": "application/json"}, method="POST")
+            headers=hdrs, method="POST")
         try:
             with urllib.request.urlopen(request, timeout=10) as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -311,6 +314,32 @@ class TestHTTP(unittest.TestCase):
         status, resp = self._post({"sid": "ok-sid", "req": [1, 2]})
         self.assertEqual(status, 400)
         self.assertIn("req", resp["error"])
+
+    def test_cross_origin_post_is_403(self):
+        # A browser page from another origin cannot eval against the API.
+        status, resp = self._post(
+            {"sid": "cross-origin", "req": {"cmd": "ping"}},
+            headers={"Origin": "http://evil.example"})
+        self.assertEqual(status, 403)
+        self.assertIn("cross-origin", resp["error"])
+        self.assertNotIn("cross-origin", self.manager._sessions)
+
+    def test_same_origin_post_is_allowed(self):
+        status, resp = self._post(
+            {"sid": "same-origin", "req": {"cmd": "ping"}},
+            headers={"Origin": "http://127.0.0.1:%d" % self.port})
+        self.assertEqual(status, 200)
+        self.assertTrue(resp["ok"])
+
+    def test_rebinding_host_is_403(self):
+        # DNS rebinding: the connection arrives at loopback but the Host
+        # header names an attacker-chosen hostname - reject before any
+        # session work, even without an Origin header.
+        status, resp = self._post(
+            {"sid": "rebind", "req": {"cmd": "ping"}},
+            headers={"Host": "evil.example"})
+        self.assertEqual(status, 403)
+        self.assertNotIn("rebind", self.manager._sessions)
 
     def test_timeout_returns_interrupted_with_resume_offer(self):
         status, resp = self._post({"sid": "hang", "req": {"cmd": "slow"}})

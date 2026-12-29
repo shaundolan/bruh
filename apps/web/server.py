@@ -10,6 +10,10 @@ audit() output — a calculator that can testify.
 
 Hardening (queue item 07):
   * loopback-only binding, request shape and size validated before any work
+  * Host/Origin validation: every request must name the loopback origin
+    this server actually serves, and any Origin header must be one of its
+    own - cross-origin pages and DNS-rebinding hosts are rejected (403)
+    before any session work
   * bounded sessions with idle eviction (injectable clock for tests)
   * per-session serialization; the registry lock is NEVER held while
     waiting on a child process
@@ -239,7 +243,29 @@ class Handler(BaseHTTPRequestHandler):
         self._respond(code, json.dumps(obj).encode("utf-8"),
                       "application/json")
 
+    def _origin_allowed(self):
+        # Defense against cross-site requests and DNS rebinding. The
+        # Host header must name the loopback origin this server actually
+        # serves (rejects rebinding to an attacker-chosen hostname), and
+        # an Origin header, when present (browsers always send it on
+        # cross-origin fetches), must be one of this server's own origins.
+        # Non-browser clients (curl, the CLI bridge, tests) send neither
+        # and are allowed - the cross-origin vector only exists for
+        # browsers, which cannot hide the Origin header.
+        port = self.server.server_address[1]
+        hosts = ("127.0.0.1:%d" % port, "localhost:%d" % port)
+        host = self.headers.get("Host", "")
+        if host not in hosts:
+            return False
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return True
+        return origin in ("http://" + hosts[0], "http://" + hosts[1])
+
     def do_GET(self):
+        if not self._origin_allowed():
+            self._respond(403, b"cross-origin request rejected", "text/plain")
+            return
         if self.path in ("/", "/index.html"):
             with open(os.path.join(WEB_DIR, "index.html"), "rb") as fh:
                 self._respond(200, fh.read(), "text/html; charset=utf-8")
@@ -252,6 +278,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path != "/api":
             self._respond(404, b"not found", "text/plain")
+            return
+        if not self._origin_allowed():
+            self._json(403, {"ok": False,
+                             "error": "cross-origin request rejected"})
             return
         # --- validate size before reading anything -------------------------
         try:

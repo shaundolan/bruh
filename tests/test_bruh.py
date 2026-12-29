@@ -1165,6 +1165,19 @@ goal "main" {
             self._run(self.SRC, registry="host-registry")
         self.assertIn("unknown capability policy", str(ctx.exception))
 
+    def test_printing_program_keeps_the_json_contract(self):
+        # Peer review fix 12: program stdout and the worker's result
+        # JSON used to share one stream, so any printing program broke
+        # the parent's parse. Program output now goes to stderr.
+        source = '''goal "main" {
+  print("hello from the program")
+  return 7
+}'''
+        result = self._run(source)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["value"], 7)
+        self.assertIn("hello from the program", result["output"])
+
     def test_timeout_kills_the_isolated_run(self):
         from bruh.sandbox import IsolationError
         with self.assertRaises(IsolationError) as ctx:

@@ -149,12 +149,12 @@ fn handle_request(vm: &mut Vm, line: &str, grants: &[String]) -> String {
                     let output = dumps_string_list(&vm.prints_since(offset));
                     if cmd == "eval" {
                         ok_payload(&format!(
-                            "\"output\": {}, \"result\": {}, \"ok\": true",
+                            "\"output\": {}, \"result\": {}",
                             output,
                             dumps_string(&stringify(&value))
                         ))
                     } else {
-                        ok_payload(&format!("\"output\": {}, \"ok\": true", output))
+                        ok_payload(&format!("\"output\": {}", output))
                     }
                 }
                 Err(e) => err_payload(&e.to_string()),
@@ -173,7 +173,7 @@ fn handle_request(vm: &mut Vm, line: &str, grants: &[String]) -> String {
                         other => stringify(other),
                     };
                     ok_payload(&format!(
-                        "\"result\": {}, \"output\": {}, \"ok\": true",
+                        "\"result\": {}, \"output\": {}",
                         dumps_string(&result),
                         dumps_string_list(&vm.prints_since(offset))
                     ))

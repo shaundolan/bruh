@@ -238,6 +238,47 @@ class AgentProtocolTests(unittest.TestCase):
         self.assertEqual(np_[3].get("result"), "null")
 
     # ------------------------------------------------------------------
+    # wire fidelity
+    # ------------------------------------------------------------------
+    def test_raw_line_byte_equality(self):
+        # Parsed-payload equality hides wire-level divergences (e.g.
+        # duplicate JSON keys collapse under json.loads). Compare raw
+        # stdout lines byte-for-byte for the shared command surface.
+        # 'features' is excluded on purpose: its command list legitimately
+        # differs (7 native vs 8 host, no native inspect yet).
+        reqs = [
+            {"cmd": "eval", "source": "1 + 2"},
+            {"cmd": "run", "source": "print(41)\nprint(42)"},
+            {"cmd": "new"},
+            {"cmd": "run", "source": 'goal "g1" { print("x") }'},
+            {"cmd": "goal", "name": "g1"},
+        ]
+
+        def raw_lines(argv):
+            cmd = list(argv)
+            env = host_env() if argv is HOST else dict(os.environ)
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=ROOT,
+                env=env,
+            )
+            blob = "".join(json.dumps(r) + "\n" for r in reqs)
+            out, _err = proc.communicate(blob.encode("utf-8"), timeout=60)
+            return out.decode("utf-8").splitlines()
+
+        hl = raw_lines(HOST)
+        nl = raw_lines(NATIVE)
+        self.assertEqual(len(hl), len(nl))
+        for i, (h, n) in enumerate(zip(hl, nl)):
+            self.assertEqual(h, n, "raw payload line %d differs" % i)
+            parsed = json.loads(h)
+            # one "ok" key per success payload, and it is last
+            self.assertTrue(parsed["ok"])
+            self.assertTrue(h.endswith('"ok": true}'))
+
     # error payloads
     # ------------------------------------------------------------------
     def test_bad_json_prefix_only(self):

@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `docs/stdlib-spec.md`: queue 19 spec, slice 1 - a pure, capability-free standard-library tier above the 13 frozen core builtins (SL-1 naming, SL-2 purity), 15 std_ functions for lists/strings/maps with exact error-message contracts, and prelude delivery while native `use` remains an open gap. Every semantic claim probed against the native runtime before writing. Spec-first; implementation is the next increment.
 - `bruh compile <program.bru> [--output PATH]`: the native executable now embeds the self-hosted toolchain (bruh0 + compile0 via include_str!) and compiles a bruh source file to IR without running it. IR goes to stdout or --output; compile errors exit 1 with stderr text; usage and file errors exit 2; CRLF input is normalized. New suite native/test_cli_compile.py (7 tests), including byte-for-byte agreement with the agent protocol's bru_compile. Queue 18 endgame; preview of queue 21.
 - Native stage-two compiler self-hosting (queue 18, increment 3):
   `bru_compile` of `compile0.bru`'s own source produces valid IR,

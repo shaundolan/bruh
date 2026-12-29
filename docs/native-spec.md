@@ -351,7 +351,8 @@ assigned to the clause that prevents it in the native design:
   first queue-15 differential run will treat every bruh0 divergence
   above as a known, recorded gap.
 - **No standard library** is specified here; collections beyond the
-  builtins are queue 19, behind AU-1.
+  builtins are queue 19, behind AU-1; the queue-19 spec now lives in
+  `docs/stdlib-spec.md`.
 - **Concurrency** is unspecified; deterministic single-threaded
   execution (EX-6) comes first, because replay and snapshot semantics
   must be sound before threads exist.

@@ -48,9 +48,9 @@ use std::mem;
 use std::rc::Rc;
 
 use crate::{
-    binary_op, call_builtin, capability_denied_msg, is_builtin_name, read_index, stringify,
-    truthy, unary_op, write_path, AgentState, BuiltinState, Frame, FnDef, RuntimeError, Stmt,
-    Value,
+    binary_op, call_builtin, capability_denied_msg, is_builtin_name, py_repr, read_index,
+    stringify, truthy, unary_op, write_path, AgentState, BuiltinState, Frame, FnDef, RuntimeError,
+    Stmt, Value,
 };
 use crate::{Expr, Fallback};
 
@@ -95,14 +95,23 @@ enum Instr {
     ForStep(usize),
     TryBegin(usize),
     TryEnd,
-    // Queue-17 inc 3: agent-state statements. The native runtime keeps no
-    // capability grant registry (AU-1: a program cannot grant itself
-    // capabilities), so DeclareCapability always records the denial and
-    // then raises the same error the host does.
+    // Queue-17 inc 3: agent-state statements. Queue-17 inc 4: the VM
+    // enforces the AU-1 two-sided gate - a `capability NAME` statement
+    // grants NAME only when the embedder made it available up front
+    // (--grant); anything else records the denial and raises the same
+    // error the host does.
     DeclareAgent(String),
     DeclareGoal(usize),
     DeclareIntent(String),
     DeclareCapability(String, usize),
+    // Queue-17 inc 4: last-statement-value propagation for the agent
+    // protocol's eval result. ResetLast clears the pending value before
+    // each statement; Keep stores the statement's value instead of
+    // discarding it. The compiler emits them only in propagating
+    // contexts (top level, if/else branches, try fallbacks); function,
+    // goal, agent, while, for and try bodies discard values like the host.
+    Keep,
+    ResetLast,
     // Reserved per the spec; never emitted (see header).
     Tick(usize),
     CheckCapability,
@@ -167,6 +176,8 @@ fn instr_name(i: &Instr) -> &'static str {
         Instr::DeclareGoal(_) => "declare-goal",
         Instr::DeclareIntent(_) => "declare-intent",
         Instr::DeclareCapability(..) => "declare-capability",
+        Instr::Keep => "keep",
+        Instr::ResetLast => "reset-last",
         Instr::Tick(_) => "tick",
         Instr::CheckCapability => "check-capability",
     }
@@ -266,11 +277,16 @@ struct FnTemplate {
 struct Compiler {
     fn_table: Vec<FnTemplate>,
     out: Vec<Instr>,
+    // Queue-17 inc 4: true while compiling a statement list whose last
+    // statement value must survive as the program's value (host run()
+    // semantics). compile_program turns it on; function/goal/agent/
+    // while/for bodies and try bodies turn it off for their span.
+    propagate: bool,
 }
 
 impl Compiler {
     fn new() -> Self {
-        Compiler { fn_table: Vec::new(), out: Vec::new() }
+        Compiler { fn_table: Vec::new(), out: Vec::new(), propagate: false }
     }
 
     fn emit(&mut self, i: Instr) -> usize {
@@ -286,6 +302,9 @@ impl Compiler {
     }
 
     fn compile_program(&mut self, stmts: &[Stmt]) {
+        // Top-level statements propagate their values (host run()
+        // returns the last exec_stmt result).
+        self.propagate = true;
         for st in stmts {
             self.compile_stmt(st);
         }
@@ -293,6 +312,12 @@ impl Compiler {
 
     fn compile_stmt_list(&mut self, stmts: &[Stmt]) {
         for st in stmts {
+            if self.propagate {
+                // Clear the pending value before every statement so a
+                // discarded statement (let, loop, ...) resets it and only
+                // the final statement can leave a value behind.
+                self.emit(Instr::ResetLast);
+            }
             self.compile_stmt(st);
         }
     }
@@ -344,7 +369,11 @@ impl Compiler {
                 self.compile_expr(cond);
                 let jf = self.emit(Instr::JumpIfFalsy(0));
                 self.emit(Instr::BlockBegin);
+                // Loop bodies discard values (host exec_while/exec_for
+                // return nothing), so propagation is off inside them.
+                let saved_prop = mem::replace(&mut self.propagate, false);
                 self.compile_stmt_list(body);
+                self.propagate = saved_prop;
                 self.emit(Instr::BlockEnd);
                 self.emit(Instr::Jump(cond_start));
                 self.patch(jf, Instr::JumpIfFalsy(self.out.len()));
@@ -360,7 +389,10 @@ impl Compiler {
                 let fb = self.emit(Instr::ForBegin(name.clone(), *ln, 0, 0, 0, 0));
                 let body_pc = self.out.len();
                 self.emit(Instr::BlockBegin);
+                // Loop bodies discard values, like while.
+                let saved_prop = mem::replace(&mut self.propagate, false);
                 self.compile_stmt_list(body);
+                self.propagate = saved_prop;
                 self.emit(Instr::BlockEnd);
                 let fs = self.emit(Instr::ForStep(body_pc));
                 let end = self.out.len();
@@ -391,7 +423,11 @@ impl Compiler {
                 // keeping the same fn_table (nested templates must land in
                 // the shared table).
                 let saved_out = mem::replace(&mut self.out, Vec::new());
+                // Function bodies discard values (host exec_fn carries
+                // out only a ReturnSignal), so propagation is off here.
+                let saved_prop = mem::replace(&mut self.propagate, false);
                 self.compile_stmt_list(body);
+                self.propagate = saved_prop;
                 let body_code = Rc::new(FnCode { instructions: mem::replace(&mut self.out, saved_out) });
                 self.fn_table[idx].code = body_code;
                 self.emit(Instr::MakeFn(idx));
@@ -417,7 +453,14 @@ impl Compiler {
             Stmt::Try(body, fallback) => {
                 let tb = self.emit(Instr::TryBegin(0));
                 self.emit(Instr::BlockBegin);
+                // The host's exec_try returns None on success even when
+                // the body's last statement has a value, so the body
+                // never propagates; the fallback (taken only on error)
+                // supplies the statement's value and inherits the
+                // surrounding propagation context.
+                let saved_prop = mem::replace(&mut self.propagate, false);
                 self.compile_stmt_list(body);
+                self.propagate = saved_prop;
                 self.emit(Instr::BlockEnd);
                 self.emit(Instr::TryEnd);
                 let jend = self.emit(Instr::Jump(0));
@@ -428,7 +471,11 @@ impl Compiler {
                     Fallback::Block(stmts) => self.compile_stmt_list(stmts),
                     Fallback::Expr(e) => {
                         self.compile_expr(e);
-                        self.emit(Instr::Pop);
+                        if self.propagate {
+                            self.emit(Instr::Keep);
+                        } else {
+                            self.emit(Instr::Pop);
+                        }
                     }
                 }
                 self.emit(Instr::BlockEnd);
@@ -436,7 +483,11 @@ impl Compiler {
             }
             Stmt::Expr(expr) => {
                 self.compile_expr(expr);
-                self.emit(Instr::Pop);
+                if self.propagate {
+                    self.emit(Instr::Keep);
+                } else {
+                    self.emit(Instr::Pop);
+                }
             }
             Stmt::Agent(name, body, _ln) => {
                 // Host exec_agent opens no new scope: register the name,
@@ -444,7 +495,11 @@ impl Compiler {
                 // and control-flow results (return/break/continue) all
                 // behave exactly as on the host.
                 self.emit(Instr::DeclareAgent(name.clone()));
+                // Agent bodies discard values (host exec_agent returns
+                // nothing), so propagation is off inside them.
+                let saved_prop = mem::replace(&mut self.propagate, false);
                 self.compile_stmt_list(body);
+                self.propagate = saved_prop;
             }
             Stmt::Goal(name, body, ln) => {
                 // Same template-slot pattern as Stmt::Fn, but goals are
@@ -459,7 +514,10 @@ impl Compiler {
                     code: Rc::new(FnCode { instructions: Vec::new() }),
                 });
                 let saved_out = mem::replace(&mut self.out, Vec::new());
+                // Goal bodies discard values, exactly like function bodies.
+                let saved_prop = mem::replace(&mut self.propagate, false);
                 self.compile_stmt_list(body);
+                self.propagate = saved_prop;
                 let body_code = Rc::new(FnCode { instructions: mem::replace(&mut self.out, saved_out) });
                 self.fn_table[idx].code = body_code;
                 self.emit(Instr::DeclareGoal(idx));
@@ -627,10 +685,25 @@ pub struct Vm {
     snap_each: u64,
     snap_seq: u64,
     prints: Vec<String>,
-    // Queue-17 inc 3: agent/goal/intent registry plus the capability
-    // denial audit log shared with the AST engine (no grant registry:
-    // AU-1 keeps capability state structurally empty).
+    // Queue-17 inc 3: agent/goal/intent registry plus the audit log
+    // shared with the AST engine.
     agent_state: AgentState,
+    // Queue-17 inc 4: capability enforcement (AU-1 reference-monitor
+    // style). cap_available is the embedder-supplied registry (the
+    // `--grant` CLI flags; the differential harness runs headless with
+    // an empty one), cap_granted is the program's live grants in
+    // declaration order, and cap_memory is the store backing the
+    // remember/recall capabilities.
+    cap_available: Vec<String>,
+    cap_granted: Vec<String>,
+    cap_memory: Vec<(String, Value)>,
+    // Queue-17 inc 4: the agent protocol's eval result is the last
+    // statement's value (host run() returns exec_stmt's result);
+    // Keep/ResetLast carry it here.
+    last_value: Value,
+    // Queue-17 inc 4: the agent loop records print() output into
+    // interp.output instead of letting it reach the wire.
+    capture_prints: bool,
     // Infrastructure errors must survive any language-level fallback.
     trace_error: Option<String>,
 }
@@ -652,7 +725,174 @@ impl Vm {
             snap_seq: 0,
             prints: Vec::new(),
             agent_state: AgentState::default(),
+            cap_available: Vec::new(),
+            cap_granted: Vec::new(),
+            cap_memory: Vec::new(),
+            last_value: Value::Null,
+            capture_prints: false,
             trace_error: None,
+        }
+    }
+
+    // Queue-17 inc 4: the embedder-owned capability registry. The AST
+    // engine keeps its registry empty (AU-1); only the agent CLI entry
+    // point supplies one, via --grant.
+    pub fn set_capabilities(&mut self, names: Vec<String>) {
+        self.cap_available = names;
+    }
+
+    // Queue-17 inc 4: route print() output into the print record (the
+    // agent wire must never interleave program output with JSON).
+    pub fn set_capture_prints(&mut self) {
+        self.capture_prints = true;
+    }
+
+    // Print record accessors for the agent loop's output slicing.
+    pub fn prints_len(&self) -> usize {
+        self.prints.len()
+    }
+
+    pub fn prints_since(&self, offset: usize) -> Vec<String> {
+        self.prints[offset..].to_vec()
+    }
+
+    // Queue-17 inc 4: the audit log as a Value, for the agent protocol's
+    // audit command.
+    pub fn audit_value(&self) -> Value {
+        Value::List(self.agent_state.audit_log.clone())
+    }
+
+    // Queue-17 inc 4: describe() as the wire string (host describe()
+    // returns a JSON text string; the agent payload embeds it as one).
+    // Shared with the describe builtin via the one describe_json.
+    pub fn describe_text(&self) -> String {
+        let declared = &self.declared_fns;
+        let agents = &self.agent_state.agents;
+        let intents = &self.agent_state.intents;
+        let goals = self.agent_state.goal_names();
+        let audit_log = &self.agent_state.audit_log;
+        crate::describe_json(&BuiltinState {
+            declared,
+            agents,
+            intents,
+            goals: &goals,
+            audit_log,
+            capabilities: &self.cap_granted,
+        })
+    }
+
+    // Queue-17 inc 4: host run_goal (interpreter.py) - unknown goals
+    // raise at line 0, otherwise the goal runs and the caller gets the
+    // completion string. The goal_run audit entry precedes the call.
+    pub fn run_goal(&mut self, name: &str) -> Result<Value, RuntimeError> {
+        let f = match self.agent_state.goals.iter().find(|(n, _)| n == name) {
+            Some((_, f)) => f.clone(),
+            None => {
+                return Err(RuntimeError::new(format!("no such goal: {}", py_repr(name)), 0));
+            }
+        };
+        self.agent_state.audit_entry("goal_run", name, 0);
+        self.run_function(&f, Vec::new())?;
+        Ok(Value::Str(format!("goal {} completed", py_repr(name))))
+    }
+
+    // Queue-17 inc 4: the six default-registry capabilities
+    // (capabilities.py). Every failure surfaces wrapped exactly like
+    // the host: interpreter.py's eval_call catches non-BruhError
+    // exceptions and re-raises them as "capability '<name>' failed:
+    // <msg>" at the call-site line, and every registry error is such a
+    // plain failure, so the wrap is unconditional here too.
+    fn call_capability(
+        &mut self,
+        name: &str,
+        args: Vec<Value>,
+        ln: usize,
+    ) -> Result<Value, RuntimeError> {
+        let wrap = |msg: String| RuntimeError::new(format!("capability {} failed: {}", py_repr(name), msg), ln);
+        match name {
+            "remember" => {
+                if args.len() != 2 {
+                    return Err(wrap("remember(key, value) takes 2 arguments".into()));
+                }
+                let key = py_key_str(&args[0]);
+                let value = args[1].clone();
+                // Replace-by-key keeps the slot; new keys append.
+                match self.cap_memory.iter_mut().find(|(k, _)| *k == key) {
+                    Some(slot) => slot.1 = value,
+                    None => self.cap_memory.push((key, value)),
+                }
+                Ok(Value::Str("ok".into()))
+            }
+            "recall" => {
+                if args.len() != 1 {
+                    return Err(wrap("recall(key) takes 1 argument".into()));
+                }
+                let key = py_key_str(&args[0]);
+                Ok(match self.cap_memory.iter().find(|(k, _)| *k == key) {
+                    Some((_, v)) => v.clone(),
+                    None => Value::Null,
+                })
+            }
+            "now" => {
+                if !args.is_empty() {
+                    return Err(wrap("now() takes no arguments".into()));
+                }
+                let secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                Ok(Value::Int(secs))
+            }
+            "today" => {
+                if !args.is_empty() {
+                    return Err(wrap("today() takes no arguments".into()));
+                }
+                let days = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() / 86_400)
+                    .unwrap_or(0) as i64;
+                Ok(Value::Str(civil_date_from_days(days)))
+            }
+            "reverse" => {
+                if args.len() != 1 {
+                    return Err(wrap("reverse(text) takes 1 argument".into()));
+                }
+                match &args[0] {
+                    Value::Str(s) => Ok(Value::Str(s.chars().rev().collect())),
+                    _ => Err(wrap("reverse() expects a string".into())),
+                }
+            }
+            "sum" => {
+                if args.len() != 1 {
+                    return Err(wrap("sum(values) takes 1 argument".into()));
+                }
+                let items = match &args[0] {
+                    Value::List(l) => l.clone(),
+                    _ => return Err(wrap("sum() expects a list".into())),
+                };
+                // int accumulation with float promotion on the first
+                // float, exactly like the host; empty lists sum to 0.
+                let mut total_i: i64 = 0;
+                let mut total_f: Option<f64> = None;
+                for v in &items {
+                    match v {
+                        Value::Int(n) => match total_f {
+                            Some(_) => total_f = Some(total_f.unwrap() + *n as f64),
+                            None => total_i += n,
+                        },
+                        Value::Float(f) => match total_f {
+                            Some(t) => total_f = Some(t + f),
+                            None => total_f = Some(total_i as f64 + f),
+                        },
+                        _ => return Err(wrap("sum() expects a list of numbers".into())),
+                    }
+                }
+                Ok(match total_f {
+                    Some(f) => Value::Float(f),
+                    None => Value::Int(total_i),
+                })
+            }
+            other => Err(wrap(format!("capability {} is not available", py_repr(other)))),
         }
     }
 
@@ -697,7 +937,11 @@ impl Vm {
         Ok(())
     }
 
-    pub fn run_program(&mut self, stmts: &[Stmt]) -> Result<(), RuntimeError> {
+    // Returns the last statement's value: the agent protocol's eval
+    // result is run()'s return value (host exec_stmt result), and
+    // ResetLast/Keep track it through the propagating statement list.
+    pub fn run_program(&mut self, stmts: &[Stmt]) -> Result<Value, RuntimeError> {
+        self.last_value = Value::Null;
         let mut c = Compiler::new();
         c.compile_program(stmts);
         self.fn_table = c.fn_table;
@@ -709,7 +953,7 @@ impl Vm {
         if let Some(e) = &self.trace_error {
             return Err(RuntimeError::new(e.clone(), 0));
         }
-        out.map(|_| ())
+        out.map(|_| self.last_value.clone())
     }
 
     // -----------------------------------------------------------------------
@@ -806,6 +1050,13 @@ impl Vm {
     // -----------------------------------------------------------------------
 
     fn run_function(&mut self, f: &Rc<FnDef>, args: Vec<Value>) -> Result<Value, RuntimeError> {
+        // Queue-17 inc 4: depth guard mirroring the host's RecursionError
+        // (CPython's default cap). Documented divergence: the native
+        // message carries the 'line N: ' prefix like every other VM
+        // error; the host's does not.
+        if self.call_stack.len() >= 1000 {
+            return Err(RuntimeError::new("maximum recursion depth exceeded", f.line));
+        }
         if args.len() != f.params.len() {
             return Err(RuntimeError::new(
                 format!(
@@ -1094,7 +1345,7 @@ impl Vm {
                     vals.push(self.stack.pop().unwrap_or(Value::Null));
                 }
                 vals.reverse();
-                let result = if name == "print" && self.trace.is_some() {
+                let result = if name == "print" && (self.trace.is_some() || self.capture_prints) {
                     let text = crate::print_text(&vals, ln)?;
                     if matches!(self.trace, Some(TraceSink::Record(_))) {
                         println!("{}", text);
@@ -1111,17 +1362,29 @@ impl Vm {
                     let intents = self.agent_state.intents.clone();
                     let goals = self.agent_state.goal_names();
                     let audit_log = self.agent_state.audit_log.clone();
+                    // The VM agent path passes the live grant list; the
+                    // AST tier (Engine) always passes an empty one (AU-1).
+                    let caps = self.cap_granted.clone();
                     let state = BuiltinState {
                         declared: &declared,
                         agents: &agents,
                         intents: &intents,
                         goals: &goals,
                         audit_log: &audit_log,
+                        capabilities: &caps,
                     };
                     let mut invoke = |f: &Rc<FnDef>, a: Vec<Value>| -> Result<Value, RuntimeError> {
                         self.run_function(f, a)
                     };
                     call_builtin(&name, vals, ln, &state, &mut invoke)?
+                } else if self.cap_granted.iter().any(|n| *n == name) {
+                    // AU-1 reference monitor: the Call arm IS the gate.
+                    // Every granted-capability call is audited at the
+                    // call site; errors are wrapped exactly like the
+                    // host's interpreter.py boundary (plain failures
+                    // become "capability '<name>' failed: <msg>").
+                    self.agent_state.audit_entry("capability_call", &name, ln);
+                    self.call_capability(&name, vals, ln)?
                 } else {
                     match self.lookup_fn(&name) {
                         Some(f) => self.run_function(&f, vals)?,
@@ -1312,11 +1575,30 @@ impl Vm {
                 self.agent_state.register_intent(&text);
             }
             Instr::DeclareCapability(name, ln) => {
-                // Audit before raising, exactly like the host reference
-                // monitor: the denial is evidence even when a fallback
-                // catches it. AU-1: there is no registry to grant from.
-                self.agent_state.audit_entry("capability_denied", &name, ln);
-                return Err(RuntimeError::new(capability_denied_msg(&name), ln));
+                // AU-1 two-sided gate, mirroring host exec_capability:
+                // names in the embedder-owned registry are granted on
+                // first declaration (audited once); everything else is
+                // a denial that is audited BEFORE raising, exactly like
+                // the host reference monitor - the denial is evidence
+                // even when a fallback catches it.
+                if self.cap_available.iter().any(|n| *n == name) {
+                    if !self.cap_granted.iter().any(|n| *n == name) {
+                        self.cap_granted.push(name.clone());
+                        self.agent_state.audit_entry("capability_granted", &name, ln);
+                    }
+                } else {
+                    self.agent_state.audit_entry("capability_denied", &name, ln);
+                    return Err(RuntimeError::new(capability_denied_msg(&name), ln));
+                }
+            }
+            Instr::Keep => {
+                // Propagating statement lists keep the statement's value
+                // as the program's last-statement result.
+                let v = self.stack.pop().unwrap_or(Value::Null);
+                self.last_value = v;
+            }
+            Instr::ResetLast => {
+                self.last_value = Value::Null;
             }
             // Reserved per the spec, never emitted (see header).
             Instr::Tick(ln) => {
@@ -1335,6 +1617,47 @@ impl Vm {
         Ok(StepOut::Next)
     }
 }
+
+// Queue-17 inc 4: capability-memory keys are strings, exactly like the
+// host's `key if isinstance(key, str) else str(key)` coercion (host
+// probes: remember(5, ...) is recalled by recall("5")... in reverse
+// the Python str() of 5 is "5"; floats render Python-style, so an
+// integral float keeps the ".0" suffix). Documented divergences: an
+// integral float beyond 1e15 renders via Rust's float formatting
+// instead of Python's repr, and list/map keys fall back to the
+// language's stringify (nested quoting differs from Python repr).
+fn py_key_str(v: &Value) -> String {
+    match v {
+        Value::Str(s) => s.clone(),
+        Value::Int(n) => n.to_string(),
+        Value::Float(f) => {
+            if f.fract() == 0.0 && f.abs() < 1e16 {
+                format!("{:.1}", f)
+            } else {
+                f.to_string()
+            }
+        }
+        Value::Bool(b) => if *b { "True".into() } else { "False".into() },
+        other => crate::stringify(other),
+    }
+}
+
+// Howard Hinnant's civil-from-days algorithm: days since the Unix
+// epoch to a UTC ISO date, no chrono dependency.
+fn civil_date_from_days(days: i64) -> String {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02}", year, m, d)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

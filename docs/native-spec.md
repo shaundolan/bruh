@@ -188,10 +188,14 @@ instructions - no runtime shape probing), `index-set`, `call`,
 table, matching `try`/`fallback` semantics), `check-capability`,
 `tick` (budget counter). Queue 17 extends the inventory with the
 agent-state statements `declare-agent`, `declare-goal`,
-`declare-intent` and `declare-capability`; the last one always
-audits a `capability_denied` record and then raises the AU-1
-safety-gate error, because the native runtime keeps no grant
-registry (AU-1 below). The exact encoding is queue 15's choice;
+`declare-intent` and `declare-capability`, plus `keep-last` and
+`reset-last` bookkeeping for the agent protocol's eval
+last-value semantics. `declare-capability` consults the
+embedder-owned grant set (AU-1b, supplied by `bruh agent
+--grant`): an ungranted name audits a `capability_denied` record
+and then raises the AU-1 safety-gate error, matching the shipped
+gate. `check-capability` remains reserved; enforcement is inline
+in the `call` arm. The exact encoding is queue 15's choice;
 the instruction *inventory* is this spec's contract because it is
 what the conformance fixtures exercise.
 
@@ -232,12 +236,45 @@ re-execution from the beginning. It cannot restore a suspended VM.
   A matching failed run reports `trace matched, execution failed` and
   exits 1. Mismatch or invalid evidence also exits 1 with a diagnostic.
   Usage and file-open errors exit 2.
+- `bruh agent [--grant NAME ...]` serves the host agent protocol
+  on stdin/stdout: one JSON request per line, one JSON payload per
+  line (`eval`, `run`, `goal`, `new`, `audit`, `describe`,
+  `features`). `--grant` names the AU-1b embedder-owned registry;
+  an unknown name, a missing value or extra positionals exit 2
+  before any payload. The native runtime starts with an empty
+  grant set, so capabilities fail the two-sided gate until
+  granted. `features` reports 7 commands; host-only `inspect` is
+  not native yet.
 
 A trace match is limited to the recorded observations. Distinct
 sources may yield identical observations. The evidence supplies the
 replay settings and cannot establish provenance, constrain untrusted
 code or authorize effects. See the [IR-2 and IR-3 review](bruh-ir2-ir3-review.md)
 for the remaining conformance gates.
+
+#### Known divergences in the native agent protocol
+
+The native `bruh agent` loop matches the host protocol on the
+shared surface, with these explicit divergences:
+
+- No native `inspect` command yet: `features` reports 7 commands
+  against the host's 8.
+- A malformed request line reports the native parser's message
+  after the `bad JSON: ` prefix, so the payload is not byte-equal
+  to the host's Python exception text.
+- The recursion-depth guard error carries a `line N: ` prefix that
+  the host path does not emit.
+- Lone surrogate escapes in request JSON decode to U+FFFD instead
+  of being preserved.
+- `sum` accumulates i64; host Python integers are unbounded.
+- Float memory keys at or above 1e16 may format differently from
+  Python's repr.
+- Non-string memory keys fall back to the language's
+  stringification as the memory key.
+- Eval last-value semantics use `keep-last`/`reset-last`
+  instructions; the observable behavior matches the host, but the
+  host implements this in the interpreter rather than the
+  instruction stream.
 
 ## 4. Authority boundary clauses
 
@@ -255,13 +292,18 @@ for the remaining conformance gates.
   introspected, or serialized; they can only be obtained by calling
   a granted capability.
 
-Queue 17 increment 3 implements the program side of AU-1 natively:
+Queue 17 increment 3 implemented the program side of AU-1 natively:
 `capability <name>` in either native tier appends a
 `capability_denied` audit entry and then fails with the host's exact
-message. There is no native grant registry at all - the registry is
-AU-1b's embedder-owned structure and only the future `bruh agent`
-loop (increment 4) will own one, host-supplied and never
-program-modifiable.
+message. Queue 17 increment 4 completes AU-1 natively: the `bruh
+agent` loop owns the AU-1b registry, supplied by the embedder on
+the command line (`--grant NAME`, restricted to the six default
+capability names, validated at startup with exit 2 on anything
+else) and never program-modifiable. The native runtime starts with
+an empty grant set, so a program cannot grant itself a capability;
+granted declarations append `capability_granted`, granted calls
+append `capability_call`, and grants survive `new` while
+capability memory does not.
 
 ### 4.2 Audit and evidence (clause AU-2)
 

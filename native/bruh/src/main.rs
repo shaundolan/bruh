@@ -83,6 +83,7 @@ use std::process::exit;
 use std::rc::Rc;
 
 mod vm;
+mod agent;
 
 // ---------------------------------------------------------------------------
 // Values (VR-1)
@@ -1188,11 +1189,12 @@ impl std::fmt::Display for RuntimeError {
 }
 
 // Queue 17 inc 3: host agent state (interpreter.py 97-115, 370-400),
-// shared by the AST engine and the VM. There is deliberately no
-// granted-capabilities list: the native capability registry is always
-// empty (AU-1 - the VM cannot grant itself capabilities and no
-// host-supplied registry exists natively), so every capability
-// statement denies, exactly like the host's default registry.
+// shared by the AST engine and the VM. Queue 17 inc 4: the granted-
+// capabilities list lives on the VM (cap_available/cap_granted, the
+// embedder-supplied --grant registry); this struct keeps only the
+// registry-free host state. The AST tier's registry stays empty (AU-1),
+// so every capability statement on that path denies, exactly like the
+// host's default registry before any grant.
 #[derive(Default)]
 struct AgentState {
     agents: Vec<String>,
@@ -1684,12 +1686,16 @@ impl Engine {
             let intents = self.agent_state.intents.clone();
             let goals = self.agent_state.goal_names();
             let audit_log = self.agent_state.audit_log.clone();
+            // The AST tier always passes an empty grant list (AU-1);
+            // only the VM agent path supplies the --grant registry.
+            let caps: Vec<String> = Vec::new();
             let state = BuiltinState {
                 declared: &declared,
                 agents: &agents,
                 intents: &intents,
                 goals: &goals,
                 audit_log: &audit_log,
+                capabilities: &caps,
             };
             return call_builtin(name, vals, line, &state, &mut |f, a| self.call_function(f, a));
         }
@@ -1836,15 +1842,15 @@ const HOST_BUILTINS: &[&str] = &[
 // fixed key order from interpreter.py 280-290, empty lists collapse to
 // "[]", non-empty lists render one item per line at two 2-space indents,
 // and there is no trailing newline (print() supplies it). Queue 17 inc 3:
-// agents/intents/goals carry the engine's real registration state; the
-// capabilities list is always empty (AU-1 - the native capability
-// registry is structurally empty and no statement can populate it).
+// agents/intents/goals carry the engine's real registration state.
+// Queue 17 inc 4: capabilities carries the live grant list (empty on the
+// AST tier, AU-1; the VM agent path passes its --grant grants).
 fn describe_json(state: &BuiltinState) -> String {
     let mut s = String::from("{\n  \"language\": \"bruh\",\n  \"version\": \"0.3\",\n");
     push_json_string_list(&mut s, "agents", state.agents, true);
     push_json_string_list(&mut s, "intents", state.intents, true);
     push_json_string_list(&mut s, "goals", state.goals, true);
-    push_json_string_list(&mut s, "capabilities", &[], true);
+    push_json_string_list(&mut s, "capabilities", state.capabilities, true);
     push_json_string_list(&mut s, "functions", state.declared, true);
     let builtins: Vec<String> = HOST_BUILTINS.iter().map(|b| b.to_string()).collect();
     push_json_string_list(&mut s, "builtins", &builtins, false);
@@ -1919,6 +1925,10 @@ struct BuiltinState<'a> {
     intents: &'a [String],
     goals: &'a [String],
     audit_log: &'a [Value],
+    // Queue 17 inc 4: the live capability grants (AU-1 reference
+    // monitor). The AST engine passes an empty list; the VM agent path
+    // passes the interpreter's granted list so describe() reports it.
+    capabilities: &'a [String],
 }
 
 // The single builtin implementation. `invoke` runs a user function with
@@ -2427,11 +2437,36 @@ impl<'a> JsonReader<'a> {
                                 .map_err(|_| "bad \\u escape".to_string())?;
                             let n = u32::from_str_radix(hex, 16)
                                 .map_err(|_| "bad \\u escape".to_string())?;
-                            // Surrogate pairs are outside the writer's
-                            // output; anything it emits round-trips as a
-                            // single scalar.
-                            s.push(char::from_u32(n).unwrap_or('\u{fffd}'));
-                            self.i += 4;
+                            // Surrogate pairs: the host's ensure_ascii
+                            // writer emits non-BMP characters as pairs,
+                            // so requests echo them back as \uD800-style
+                            // escapes; recombine a well-formed pair. A
+                            // lone surrogate degrades to U+FFFD (the
+                            // host keeps it; documented divergence).
+                            let mut cp = None;
+                            if (0xD800..0xDC00).contains(&n)
+                                && self.i + 6 <= self.b.len()
+                                && self.b[self.i] == b'\\'
+                                && self.b[self.i + 1] == b'u'
+                            {
+                                if let Ok(hex2) =
+                                    std::str::from_utf8(&self.b[self.i + 2..self.i + 6])
+                                {
+                                    if let Ok(n2) = u32::from_str_radix(hex2, 16) {
+                                        if (0xDC00..0xE000).contains(&n2) {
+                                            cp = char::from_u32(
+                                                0x10000 + ((n - 0xD800) << 10) + (n2 - 0xDC00),
+                                            );
+                                            self.i += 6;
+                                        }
+                                    }
+                                }
+                            }
+                            if cp.is_none() {
+                                cp = char::from_u32(n);
+                                self.i += 4;
+                            }
+                            s.push(cp.unwrap_or('\u{fffd}'));
                         }
                         _ => return Err("unknown escape".into()),
                     }
@@ -2968,6 +3003,13 @@ fn main() {
     // the recorded cadence and compares sampled state and terminal evidence.
     if raw.first().map(|s| s == "verify").unwrap_or(false) {
         run_verify(&raw[1..]);
+    }
+    // 'bruh agent [--grant NAME]...' speaks the host agent protocol
+    // (repl.py agent_mode) over stdin/stdout: one JSON request per
+    // line, one JSON payload per line, with the VM as the execution
+    // tier and an embedder-owned capability registry (AU-1).
+    if raw.first().map(|s| s == "agent").unwrap_or(false) {
+        agent::run_agent(&raw[1..]);
     }
     let mut i = 0;
     while i < raw.len() {

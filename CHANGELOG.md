@@ -47,6 +47,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Native `bruh agent` protocol loop (queue 17, increment 4): the
+  native core now serves the host agent protocol over stdin/stdout,
+  one JSON payload per line. `bruh agent [--grant NAME ...]`
+  supports `eval`, `run`, `goal`, `new`, `audit`, `describe` and
+  `features` (7 commands; host-only `inspect` is not native yet)
+  with payloads equal to `python -m bruh.repl agent` on the shared
+  surface. AU-1 is enforced VM-side with a real, embedder-owned
+  grant registry (AU-1b): `--grant` accepts the six default
+  capability names and unknown names or malformed use exit 2
+  before any payload; the native runtime starts with an empty
+  grant set; grants survive `new` while memory does not. Granted
+  declarations and calls append real `capability_granted` and
+  `capability_call` audit events; denied capabilities still audit
+  `capability_denied` first and fail with the host's safety-gate
+  error. Documented divergences: the bad-JSON error embeds the
+  native parser message; the recursion-depth guard error carries a
+  line prefix; lone surrogate escapes decode to U+FFFD; `sum`
+  accumulates i64 (no bignum overflow); float memory keys at or
+  above 1e16 may format differently; non-string memory keys fall
+  back to stringification.
 - Native `agent`/`goal`/`intent`/`capability` statements (queue 17,
   increment 3): both native tiers register agents, intents and goals
   and run agent bodies inline with full control-flow propagation.

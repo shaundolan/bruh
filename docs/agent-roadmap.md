@@ -485,16 +485,27 @@ in dependency order.
   registry, so a program can never grant itself a capability), and the
   host-only `capability_granted`/`capability_call`/`goal_run` events
   are not emitted natively.
-- [ ] Native `bruh agent` loop with AU-1 capability enforcement.
+- [x] Native `bruh agent` loop with AU-1 capability enforcement.
+  (increment 4) The native core now serves the host agent protocol
+  over stdin/stdout: `bruh agent [--grant NAME ...]` runs the line
+  protocol with eval, run, goal, new, audit, describe and features
+  (7 commands; host-only `inspect` is not native yet), and the
+  AU-1b grant registry is embedder-owned via `--grant`. Startup
+  validation exits 2 on unknown names; the native runtime starts
+  with an empty grant set; grants survive `new` while capability
+  memory does not. `native/test_agent.py` (18 tests) asserts full
+  host-vs-native payload equality on the shared surface.
 
 **Exit**: `bruh run/inspect/replay/agent` all work on the native
 core with no Python in the chain, capability enforcement is
 VM-side, and execution evidence round-trips through replay.
 
-Increments 1-3 support inspection, comparison and native agent-state
-tracking. The differential harness covers 32 fixtures.
+Increments 1-4 support inspection, comparison, native agent-state
+tracking and the native agent protocol loop. The differential
+harness covers 32 fixtures.
 Run `python native/test_ir.py` for control flow, budgets and evidence
-regressions.
+regressions and `python native/test_agent.py` for the 18
+host-vs-native agent-protocol differential tests.
 
 ## How to decide whether bruh is earning its place
 

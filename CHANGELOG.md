@@ -39,6 +39,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Native `bruh inspect` subcommand (queue 17, increment 1): reads
+  IR-3 snapshot JSONL files written by the VM tier and renders
+  deterministic machine-state evidence - the last record by default,
+  `--seq N` for a specific record, `--all` for a per-dispatch trace
+  (instruction, program counter, budget counters, stack, frames,
+  call/loop/trap stacks, grants). A hand-rolled strict JSON reader
+  keeps the crate dependency-free; malformed records are reported
+  with the offending line number. `inspect` never executes bruh
+  code, so it works over evidence from runs that hit a budget error
+  or trap.
 - Native `describe()` and `audit()` builtins (queue 16, increment 2):
   both native tiers (AST engine and bytecode VM) gained a
   declared-function registry appended when a function declaration

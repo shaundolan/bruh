@@ -2040,6 +2040,519 @@ fn arith(left: &Value, right: &Value, op: &str, line: usize) -> Result<Value, Ru
 }
 
 // ---------------------------------------------------------------------------
+// bruh inspect - read IR-3 snapshot JSONL and render machine evidence
+// ---------------------------------------------------------------------------
+
+// Minimal JSON reader for snapshot records. The crate keeps zero
+// dependencies, so the reader is hand-rolled and covers exactly the
+// JSON subset the VM's snapshot writer emits (objects, arrays, strings,
+// integers, floats, booleans, null). It is deliberately strict: any
+// deviation is reported with the offending record number.
+
+#[derive(Clone)]
+enum JValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    List(Vec<JValue>),
+    Map(Vec<(String, JValue)>),
+}
+
+struct JsonReader<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl<'a> JsonReader<'a> {
+    fn ws(&mut self) {
+        while self.i < self.b.len() && matches!(self.b[self.i], b' ' | b'\t' | b'\r' | b'\n') {
+            self.i += 1;
+        }
+    }
+    fn peek(&self) -> Option<u8> {
+        self.b.get(self.i).copied()
+    }
+    fn expect(&mut self, c: u8, what: &str) -> Result<(), String> {
+        if self.peek() == Some(c) {
+            self.i += 1;
+            Ok(())
+        } else {
+            Err(format!("expected {} at byte {}", what, self.i))
+        }
+    }
+    fn literal(&mut self, word: &str) -> Result<(), String> {
+        if self.b[self.i..].starts_with(word.as_bytes()) {
+            self.i += word.len();
+            Ok(())
+        } else {
+            Err(format!("expected {} at byte {}", word, self.i))
+        }
+    }
+    fn value(&mut self) -> Result<JValue, String> {
+        self.ws();
+        match self.peek() {
+            Some(b'{') => self.object(),
+            Some(b'[') => self.array(),
+            Some(b'"') => Ok(JValue::Str(self.string()?)),
+            Some(b't') => {
+                self.literal("true")?;
+                Ok(JValue::Bool(true))
+            }
+            Some(b'f') => {
+                self.literal("false")?;
+                Ok(JValue::Bool(false))
+            }
+            Some(b'n') => {
+                self.literal("null")?;
+                Ok(JValue::Null)
+            }
+            Some(c) if c == b'-' || c.is_ascii_digit() => self.number(),
+            _ => Err(format!("unexpected byte at {}", self.i)),
+        }
+    }
+    fn object(&mut self) -> Result<JValue, String> {
+        self.expect(b'{', "'{'")?;
+        let mut pairs = Vec::new();
+        self.ws();
+        if self.peek() == Some(b'}') {
+            self.i += 1;
+            return Ok(JValue::Map(pairs));
+        }
+        loop {
+            self.ws();
+            let k = self.string()?;
+            self.ws();
+            self.expect(b':', "':'")?;
+            let v = self.value()?;
+            pairs.push((k, v));
+            self.ws();
+            match self.peek() {
+                Some(b',') => self.i += 1,
+                Some(b'}') => {
+                    self.i += 1;
+                    return Ok(JValue::Map(pairs));
+                }
+                _ => return Err(format!("expected ',' or '}}' at byte {}", self.i)),
+            }
+        }
+    }
+    fn array(&mut self) -> Result<JValue, String> {
+        self.expect(b'[', "'['")?;
+        let mut items = Vec::new();
+        self.ws();
+        if self.peek() == Some(b']') {
+            self.i += 1;
+            return Ok(JValue::List(items));
+        }
+        loop {
+            let v = self.value()?;
+            items.push(v);
+            self.ws();
+            match self.peek() {
+                Some(b',') => self.i += 1,
+                Some(b']') => {
+                    self.i += 1;
+                    return Ok(JValue::List(items));
+                }
+                _ => return Err(format!("expected ',' or ']' at byte {}", self.i)),
+            }
+        }
+    }
+    fn string(&mut self) -> Result<String, String> {
+        self.expect(b'"', "a string")?;
+        let mut s = String::new();
+        loop {
+            let c = match self.b.get(self.i) {
+                Some(c) => *c,
+                None => return Err("unterminated string".into()),
+            };
+            self.i += 1;
+            match c {
+                b'"' => return Ok(s),
+                b'\\' => {
+                    let e = match self.b.get(self.i) {
+                        Some(e) => *e,
+                        None => return Err("unterminated escape".into()),
+                    };
+                    self.i += 1;
+                    match e {
+                        b'"' => s.push('"'),
+                        b'\\' => s.push('\\'),
+                        b'n' => s.push('\n'),
+                        b'r' => s.push('\r'),
+                        b't' => s.push('\t'),
+                        b'u' => {
+                            if self.i + 4 > self.b.len() {
+                                return Err("truncated \\u escape".into());
+                            }
+                            let hex = std::str::from_utf8(&self.b[self.i..self.i + 4])
+                                .map_err(|_| "bad \\u escape".to_string())?;
+                            let n = u32::from_str_radix(hex, 16)
+                                .map_err(|_| "bad \\u escape".to_string())?;
+                            // Surrogate pairs are outside the writer's
+                            // output; anything it emits round-trips as a
+                            // single scalar.
+                            s.push(char::from_u32(n).unwrap_or('\u{fffd}'));
+                            self.i += 4;
+                        }
+                        _ => return Err("unknown escape".into()),
+                    }
+                }
+                _ => {
+                    // The writer escapes control chars, so raw bytes here
+                    // are UTF-8 continuation bytes or printable text.
+                    s.push(c as char);
+                }
+            }
+        }
+    }
+    fn number(&mut self) -> Result<JValue, String> {
+        let start = self.i;
+        if self.peek() == Some(b'-') {
+            self.i += 1;
+        }
+        while self
+            .peek()
+            .map(|c| c.is_ascii_digit() || c == b'.' || c == b'e' || c == b'E' || c == b'+' || c == b'-')
+            .unwrap_or(false)
+        {
+            self.i += 1;
+        }
+        let text = std::str::from_utf8(&self.b[start..self.i])
+            .map_err(|_| "bad number".to_string())?;
+        if text.contains('.') || text.contains('e') || text.contains('E') {
+            text.parse::<f64>()
+                .map(JValue::Float)
+                .map_err(|_| format!("bad float '{}'", text))
+        } else {
+            text.parse::<i64>()
+                .map(JValue::Int)
+                .map_err(|_| format!("bad integer '{}'", text))
+        }
+    }
+}
+
+// Snapshot record, parsed from one JSONL line.
+struct SnapshotRecord {
+    seq: i64,
+    pc: i64,
+    instr: String,
+    ticks: i64,
+    budget: Option<i64>,
+    stack: Vec<JValue>,
+    frames: Vec<Vec<(String, JValue)>>,
+    calls: Vec<String>,
+    loops: Vec<(String, i64)>,
+    traps: Vec<i64>,
+    grants: usize,
+}
+
+fn jget<'v>(v: &'v JValue, key: &str) -> Option<&'v JValue> {
+    if let JValue::Map(pairs) = v {
+        pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    } else {
+        None
+    }
+}
+
+fn parse_record(line: &str, n: usize) -> Result<SnapshotRecord, String> {
+    let mut r = JsonReader {
+        b: line.as_bytes(),
+        i: 0,
+    };
+    let v = r.value()?;
+    let bad = |what: &str| format!("record {}: bad {}", n, what);
+    let int_field = |v: &JValue, what: &str| match v {
+        JValue::Int(i) => Ok(*i),
+        _ => Err(bad(what)),
+    };
+    let seq = match jget(&v, "seq") {
+        Some(x) => int_field(x, "'seq'")?,
+        None => return Err(bad("missing 'seq'")),
+    };
+    let pc = match jget(&v, "pc") {
+        Some(x) => int_field(x, "'pc'")?,
+        None => return Err(bad("missing 'pc'")),
+    };
+    let instr = match jget(&v, "instr") {
+        Some(JValue::Str(s)) => s.clone(),
+        Some(_) => return Err(bad("'instr'")),
+        None => return Err(bad("missing 'instr'")),
+    };
+    let ticks = match jget(&v, "ticks") {
+        Some(x) => int_field(x, "'ticks'")?,
+        None => return Err(bad("missing 'ticks'")),
+    };
+    let budget = match jget(&v, "budget") {
+        Some(JValue::Null) => None,
+        Some(x) => Some(int_field(x, "'budget'")?),
+        None => return Err(bad("missing 'budget'")),
+    };
+    let stack = match jget(&v, "stack") {
+        Some(JValue::List(l)) => l.to_vec(),
+        Some(_) => return Err(bad("'stack'")),
+        None => return Err(bad("missing 'stack'")),
+    };
+    let mut frames = Vec::new();
+    if let Some(JValue::List(fl)) = jget(&v, "frames") {
+        for frame in fl {
+            let mut vars = Vec::new();
+            if let JValue::List(vars_l) = frame {
+                for entry in vars_l {
+                    let name = match jget(entry, "name") {
+                        Some(JValue::Str(s)) => s.clone(),
+                        _ => return Err(bad("frame variable name")),
+                    };
+                    let value = jget(entry, "value").cloned().ok_or_else(|| bad("frame variable value"))?;
+                    vars.push((name, value));
+                }
+            } else {
+                return Err(bad("'frames'"));
+            }
+            frames.push(vars);
+        }
+    } else if jget(&v, "frames").is_some() {
+        return Err(bad("'frames'"));
+    } else {
+        return Err(bad("missing 'frames'"));
+    }
+    let mut calls = Vec::new();
+    if let Some(JValue::List(cl)) = jget(&v, "calls") {
+        for c in cl {
+            match c {
+                JValue::Str(s) => calls.push(s.clone()),
+                _ => return Err(bad("'calls'")),
+            }
+        }
+    } else if jget(&v, "calls").is_some() {
+        return Err(bad("'calls'"));
+    } else {
+        return Err(bad("missing 'calls'"));
+    }
+    let mut loops = Vec::new();
+    if let Some(JValue::List(ll)) = jget(&v, "loops") {
+        for lc in ll {
+            let var = match jget(lc, "var") {
+                Some(JValue::Str(s)) => s.clone(),
+                _ => return Err(bad("'loops' entry")),
+            };
+            let idx = match jget(lc, "idx") {
+                Some(JValue::Int(i)) => *i,
+                _ => return Err(bad("'loops' entry")),
+            };
+            loops.push((var, idx));
+        }
+    } else if jget(&v, "loops").is_some() {
+        return Err(bad("'loops'"));
+    } else {
+        return Err(bad("missing 'loops'"));
+    }
+    let mut traps = Vec::new();
+    if let Some(JValue::List(tl)) = jget(&v, "traps") {
+        for t in tl {
+            match t {
+                JValue::Int(i) => traps.push(*i),
+                _ => return Err(bad("'traps'")),
+            }
+        }
+    } else if jget(&v, "traps").is_some() {
+        return Err(bad("'traps'"));
+    } else {
+        return Err(bad("missing 'traps'"));
+    }
+    let grants = match jget(&v, "grants") {
+        Some(JValue::List(l)) => l.len(),
+        Some(_) => return Err(bad("'grants'")),
+        None => return Err(bad("missing 'grants'")),
+    };
+    Ok(SnapshotRecord {
+        seq,
+        pc,
+        instr,
+        ticks,
+        budget,
+        stack,
+        frames,
+        calls,
+        loops,
+        traps,
+        grants,
+    })
+}
+
+// Render a snapshot value for evidence display. Strings are quoted (so
+// trailing spaces and empties are visible), everything else follows the
+// host's stringify conventions: null/true/false, integer-valued floats
+// as integers, lists '[a, b]', maps '{k: v}'.
+fn render_jval(v: &JValue) -> String {
+    match v {
+        JValue::Null => "null".to_string(),
+        JValue::Bool(b) => b.to_string(),
+        JValue::Int(n) => n.to_string(),
+        JValue::Float(f) => {
+            if f.is_finite() && f.fract() == 0.0 {
+                format!("{}", *f as i64)
+            } else {
+                format!("{}", f)
+            }
+        }
+        JValue::Str(s) => json_quote(s),
+        JValue::List(items) => {
+            let parts: Vec<String> = items.iter().map(render_jval).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        JValue::Map(pairs) => {
+            let parts: Vec<String> = pairs
+                .iter()
+                .map(|(k, v)| format!("{}: {}", k, render_jval(v)))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+    }
+}
+
+fn print_record_detail(rec: &SnapshotRecord) {
+    let budget = match rec.budget {
+        Some(b) => b.to_string(),
+        None => "null".to_string(),
+    };
+    println!(
+        "seq {}: pc {} instr {} ticks {}/{}",
+        rec.seq, rec.pc, rec.instr, rec.ticks, budget
+    );
+    let vals: Vec<String> = rec.stack.iter().map(render_jval).collect();
+    println!("stack ({}): {}", rec.stack.len(), vals.join(", "));
+    let frames: Vec<String> = rec
+        .frames
+        .iter()
+        .map(|vars| {
+            let parts: Vec<String> = vars
+                .iter()
+                .map(|(k, v)| format!("{}={}", k, render_jval(v)))
+                .collect();
+            format!("({})", parts.join(", "))
+        })
+        .collect();
+    println!("frames ({}): {}", rec.frames.len(), frames.join(" | "));
+    println!("calls: {}", rec.calls.join(" > "));
+    println!(
+        "loops ({}) traps ({}) grants ({})",
+        rec.loops.len(),
+        rec.traps.len(),
+        rec.grants
+    );
+}
+
+fn run_inspect(args: &[String]) -> ! {
+    let usage = "usage: bruh inspect <snapshots.jsonl> [--seq N | --all]";
+    let mut path: Option<String> = None;
+    let mut mode_seq: Option<i64> = None;
+    let mut mode_all = false;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--seq" {
+            if i + 1 >= args.len() {
+                eprintln!("{}", usage);
+                exit(2);
+            }
+            match args[i + 1].parse::<i64>() {
+                Ok(_n) if mode_all => {
+                    eprintln!("Error: --seq and --all cannot combine");
+                    exit(2);
+                }
+                Ok(n) => {
+                    mode_seq = Some(n);
+                }
+                Err(_) => {
+                    eprintln!("Error: --seq wants an integer");
+                    exit(2);
+                }
+            }
+            i += 1;
+        } else if args[i] == "--all" {
+            if mode_seq.is_some() {
+                eprintln!("Error: --seq and --all cannot combine");
+                exit(2);
+            }
+            mode_all = true;
+        } else if path.is_none() {
+            path = Some(args[i].clone());
+        } else {
+            eprintln!("{}", usage);
+            exit(2);
+        }
+        i += 1;
+    }
+    let path = match path {
+        Some(p) => p,
+        None => {
+            eprintln!("{}", usage);
+            exit(2);
+        }
+    };
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("Error: cannot read {}: {}", path, e);
+            exit(2);
+        }
+    };
+    let mut records: Vec<SnapshotRecord> = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match parse_record(line, n + 1) {
+            Ok(rec) => records.push(rec),
+            Err(e) => {
+                eprintln!("Error: snapshot line {}: {}", n + 1, e);
+                exit(1);
+            }
+        }
+    }
+    if records.is_empty() {
+        eprintln!("Error: {} contains no snapshot records", path);
+        exit(1);
+    }
+    if mode_all {
+        for rec in &records {
+            println!(
+                "seq={} pc={} instr={} ticks={}/{} stack={} frames={} calls={} loops={} traps={} grants={}",
+                rec.seq,
+                rec.pc,
+                rec.instr,
+                rec.ticks,
+                match rec.budget {
+                    Some(b) => b.to_string(),
+                    None => "null".to_string(),
+                },
+                rec.stack.len(),
+                rec.frames.len(),
+                rec.calls.len(),
+                rec.loops.len(),
+                rec.traps.len(),
+                rec.grants
+            );
+        }
+        exit(0);
+    }
+    let rec = match mode_seq {
+        Some(n) => match records.iter().find(|r| r.seq == n) {
+            Some(r) => r,
+            None => {
+                eprintln!("Error: no snapshot record with seq {}", n);
+                exit(1);
+            }
+        },
+        None => records.last().unwrap(),
+    };
+    print_record_detail(rec);
+    exit(0);
+}
+
+// ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
 
@@ -2056,6 +2569,11 @@ fn main() {
     let mut snap_each: Option<u64> = None;
     let mut rest: Vec<String> = Vec::new();
     let raw: Vec<String> = env::args().skip(1).collect();
+    // 'bruh inspect <snapshots.jsonl> [--seq N | --all]' reads IR-3
+    // snapshot files written by the VM tier; it never executes bruh code.
+    if raw.first().map(|s| s == "inspect").unwrap_or(false) {
+        run_inspect(&raw[1..]);
+    }
     let mut i = 0;
     while i < raw.len() {
         if raw[i] == "--vm" {

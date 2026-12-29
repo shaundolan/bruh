@@ -199,6 +199,14 @@ foundation for `replay` and for the experiment runner's checkpoint
 semantics; the schema-1/2 checkpoint work (queue 12/PR #1) is the
 template for what must round-trip.
 
+`bruh inspect <snapshots.jsonl> [--seq N | --all]` reads these
+records back through a hand-rolled, strict JSON reader and renders
+deterministic summaries: the last record by default, `--seq N` for
+a specific record, `--all` for a per-dispatch trace. It never
+executes bruh code, so evidence from budget-trapped or trapped runs
+remains inspectable; this is the reader side of the VR-3 contract
+and the precursor to `replay` (queue 17).
+
 ## 4. Authority boundary clauses
 
 ### 4.1 Capability enforcement (clause AU-1)

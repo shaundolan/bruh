@@ -436,6 +436,39 @@ host's 13 builtins; `use`/`agent`/`goal`/`intent`/`capability`
 statements remain a declared divergence (native refuses them) until
 the native agent runtime lands in queue 17.
 
+### 17 | Native agent runtime | platform
+
+The agent requirements - VM-enforced budgets, deterministic replay,
+execution snapshots, capability-aware tracking, portable execution,
+parallel evaluation, structured recovery, machine-readable evidence,
+lightweight deployment - land as increments on the queue-15/16
+native core rather than one large step. The vision verbs are `bruh
+run/inspect/verify/compile/replay/test/agent`; this queue works them
+in dependency order.
+
+- [x] Increment 1 (start): `bruh inspect <snapshots.jsonl>` reads
+  IR-3 snapshot evidence through a hand-rolled zero-dependency JSON
+  reader and renders deterministic machine-state summaries - the
+  last record by default, `--seq N` for a specific record, `--all`
+  for a per-dispatch trace. It never executes bruh code, so it works
+  over evidence produced by runs that hit a budget error or trap;
+  malformed records are reported with the offending line number.
+  The `inspect` verb is now real over the queue-15 evidence format.
+- [ ] Increment 2: `bruh replay` - re-execute a program from a
+  snapshot and verify dispatches against the recorded evidence.
+- [ ] Parse `agent`/`goal`/`intent`/`capability` statements natively
+  so the snapshot `grants` field, `describe()` capability list and
+  `audit()` carry real state instead of staying empty.
+- [ ] Native `bruh agent` loop with AU-1 capability enforcement.
+
+**Exit**: `bruh run/inspect/replay/agent` all work on the native
+core with no Python in the chain, capability enforcement is
+VM-side, and execution evidence round-trips through replay.
+
+**Status**: in progress - increment 1 complete (`inspect` shipped
+over IR-3 JSONL; run mode and the 24-fixture differential harness
+unaffected).
+
 ## How to decide whether bruh is earning its place
 
 Run the same invoice and calculator tasks with three approaches. Use a small standard-library Python implementation, v0.3 with an external coordinator, and the experimental bruh runner. Hold the model, task prompt, input fixtures, checker, permissions, budget and interruption point constant. Give each agent only the artifacts produced by its approach. Count the coordinator and manifest as part of the implementation.

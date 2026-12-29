@@ -129,13 +129,20 @@ Recorded as evidence, because they shaped the design:
   `stdlib/bruh_std.bru`, loaded by concatenation ahead of program
   source (the prelude). The same pattern the `compile` subcommand
   uses for its embedded toolchain, and forced by the missing native
-  `use` (section 2).
+  `use` at the time (section 2; native `use` has since landed, see
+  the update note below).
 - Prelude concatenation shifts line numbers. Tools that concatenate
   must document the offset; tests construct their own combined source
   (the self-contained-source pattern from `native/test_compile0.py`).
-- Native `use` support is tracked as a queue-19 follow-up; the host's
-  module semantics (relative resolution, cycle reporting) are the
-  parity target.
+- Update: native `use` support has landed (AST and VM tiers) and is
+  pinned by the differential fixture `native/fixtures/use_main.bru`.
+  The host's actual module semantics are the parity target: relative
+  resolution against the process cwd for the top-level program,
+  base-directory re-basing for nested imports, inline same-scope
+  execution, imported values discarded. (There is no cycle guard in
+  the host; circular imports recurse identically on both sides.) The
+  stdlib still ships as a prelude for now; loading it via `use` is
+  optional later work, not a delivery requirement.
 - A compile0-subset-compatible stdlib is separate work (queue 21):
   the compile0 subset is narrower than the runtime, and slice 1
   targets the runtime tier only.

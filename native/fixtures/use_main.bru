@@ -1,0 +1,11 @@
+# `use` differential fixture: relative import resolved against the
+# importing file's directory, functions and variables from the imported
+# file callable in the importer's scope, and a nested import that
+# proves base-directory re-basing (mid.bru imports inner.bru relative
+# to use_sub/, not to the top-level program's directory).
+use "use_helper.bru"
+print(use_helper_tag)
+print(use_double(21))
+use "use_sub/mid.bru"
+print(use_mid_label())
+print("main: done")

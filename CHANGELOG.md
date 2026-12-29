@@ -47,6 +47,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Native `use` support (queue 19 follow-up): both native
+  tiers - the AST engine and the bytecode VM (`Instr::Use`,
+  executed by `Vm::exec_use` sharing the function table, tick
+  budget, try-stack and snapshots) - now implement `use
+  "path"` with the host's semantics: relative resolution
+  against the process cwd for the top-level program,
+  base-directory re-basing for nested imports, inline
+  same-scope execution, imported values discarded. Pinned by
+  the new differential fixture `native/fixtures/use_main.bru`
+  (33/33 fixtures byte-identical across host/AST/VM with
+  deterministic snapshots). Documented divergences, error
+  text only: load failures embed platform I/O detail (Python
+  vs Rust) and the VM discards a top-level `return` in an
+  imported file. `bruh compile` still targets the compile0
+  subset (imports unhandled); see docs/native-architecture.md.
 - `stdlib/bruh_std.bru`: queue 19 slice-1 implementation - 15
   pure stdlib functions (`std_reverse`, `std_contains`,
   `std_find`, `std_slice`, `std_sum`, `std_max`, `std_min`,

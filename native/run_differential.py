@@ -31,6 +31,13 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+# `use` fixtures resolve relative import paths against the process
+# working directory (host: base_dir='.'; native: base_dir="."). Every
+# FIXTURES entry below is an absolute path, so pinning the cwd here
+# makes host, AST and VM tiers (and snapshot/trace subprocesses, which
+# inherit it) agree on import resolution without per-fixture cwd logic.
+FIXTURE_DIR = os.path.join(ROOT, "native", "fixtures")
+
 FIXTURES = [
     os.path.join(ROOT, "tests", "conformance", "fixtures", "arithmetic.bru"),
     os.path.join(ROOT, "tests", "conformance", "fixtures", "strings.bru"),
@@ -72,6 +79,12 @@ FIXTURES = [
     os.path.join(ROOT, "native", "fixtures", "agent_state.bru"),
     os.path.join(ROOT, "native", "fixtures", "capability_denied.bru"),
     os.path.join(ROOT, "native", "fixtures", "capability_audit.bru"),
+    # Queue-19 follow-up: native `use` support. use_main.bru exercises
+    # a relative import, functions/variables from the imported file, and
+    # a nested import that proves base-directory re-basing. Load-failure
+    # cases are intentionally NOT fixtures: the host embeds Python OSError
+    # text and native embeds Rust io::Error text (documented divergence).
+    os.path.join(ROOT, "native", "fixtures", "use_main.bru"),
 ]
 
 
@@ -159,6 +172,12 @@ def main():
         print("FAIL: native engine not built at %s" % exe)
         print("      build it with: cargo build --release (in native/bruh)")
         return 1
+
+    # Pin the working directory so `use` fixtures resolve their relative
+    # imports identically in every tier: host_run is in-process (its base
+    # dir is '.'), and all native subprocesses inherit this cwd. Every
+    # FIXTURES path is absolute, so file reads are unaffected.
+    os.chdir(FIXTURE_DIR)
 
     if "--trace-report" in sys.argv:
         return trace_report(exe)

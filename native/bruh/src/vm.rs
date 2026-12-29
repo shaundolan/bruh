@@ -42,9 +42,11 @@
 // ---------------------------------------------------------------------------
 
 use std::cell::RefCell;
+use std::fs;
 use std::fs::File;
 use std::io::{BufRead, BufWriter, Cursor, Lines, Write};
 use std::mem;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::{
@@ -104,6 +106,11 @@ enum Instr {
     DeclareGoal(usize),
     DeclareIntent(String),
     DeclareCapability(String, usize),
+    // use: load, parse and run an imported file inline at run time
+    // (host interpreter.py exec_use). The imported file's value is
+    // discarded, so no Keep/Pop follows; its instructions execute in
+    // this dispatch loop (shared budget/stacks/snapshots).
+    Use(String, usize),
     // Queue-17 inc 4: last-statement-value propagation for the agent
     // protocol's eval result. ResetLast clears the pending value before
     // each statement; Keep stores the statement's value instead of
@@ -134,6 +141,7 @@ fn instr_line(i: &Instr) -> usize {
         | Instr::Unary(_, ln)
         | Instr::ForBegin(_, ln, ..)
         | Instr::DeclareCapability(_, ln)
+        | Instr::Use(_, ln)
         | Instr::Tick(ln) => *ln,
         _ => 0,
     }
@@ -176,6 +184,7 @@ fn instr_name(i: &Instr) -> &'static str {
         Instr::DeclareGoal(_) => "declare-goal",
         Instr::DeclareIntent(_) => "declare-intent",
         Instr::DeclareCapability(..) => "declare-capability",
+        Instr::Use(..) => "use",
         Instr::Keep => "keep",
         Instr::ResetLast => "reset-last",
         Instr::Tick(_) => "tick",
@@ -529,6 +538,16 @@ impl Compiler {
                 // AU-1: the denial is audited first, then raised.
                 self.emit(Instr::DeclareCapability(name.clone(), *ln));
             }
+            Stmt::Use(path, ln) => {
+                // use: the imported file is loaded, parsed and compiled
+                // at RUN time (Vm::exec_use) and executed inline. No
+                // Keep/Pop: the host's exec_use returns None, so the
+                // imported program's value is discarded. The enclosing
+                // list's ResetLast (propagating contexts) has already
+                // cleared any pending value, so a trailing `use` leaves
+                // Null behind, like the host.
+                self.emit(Instr::Use(path.clone(), *ln));
+            }
         }
     }
 
@@ -704,6 +723,11 @@ pub struct Vm {
     // Queue-17 inc 4: the agent loop records print() output into
     // interp.output instead of letting it reach the wire.
     capture_prints: bool,
+    // use: directory that relative import paths resolve against.
+    // Starts at "." (process cwd), matching the host's Interpreter
+    // base_dir init (interpreter.py 113); rebased to each importing
+    // file's directory while a `use` body runs (host exec_use).
+    base_dir: PathBuf,
     // Infrastructure errors must survive any language-level fallback.
     trace_error: Option<String>,
 }
@@ -731,6 +755,7 @@ impl Vm {
             last_value: Value::Null,
             capture_prints: false,
             trace_error: None,
+            base_dir: PathBuf::from("."),
         }
     }
 
@@ -1104,6 +1129,57 @@ impl Vm {
             self.unwind(&cf.mark);
         }
         out
+    }
+
+    // `use` (host interpreter.py exec_use): load an imported file,
+    // parse it, and execute it inline in THIS VM - same variables,
+    // same budget, same try/frames/trace context. The imported
+    // program's value is discarded (host exec_use returns None).
+    fn exec_use(&mut self, path: &str, ln: usize) -> Result<(), RuntimeError> {
+        let full = if Path::new(path).is_absolute() {
+            PathBuf::from(path)
+        } else {
+            self.base_dir.join(path)
+        };
+        let source = fs::read_to_string(&full).map_err(|e| {
+            // Documented divergence: the host embeds Python OSError text;
+            // native embeds Rust io::Error Display text.
+            RuntimeError::new(format!("use: cannot load '{}': {}", path, e), ln)
+        })?;
+        // Lexer/parser errors from the imported file carry their own
+        // "line N: " prefix already (host propagates them unwrapped).
+        let toks = crate::tokenize(&source).map_err(RuntimeError::raw)?;
+        let stmts = crate::Parser::new(toks).parse_program().map_err(RuntimeError::raw)?;
+        // The imported file's directory becomes the base for further
+        // relative imports (host: dirname(abspath(full))).
+        let next_base = full
+            .canonicalize()
+            .ok()
+            .and_then(|c| c.parent().map(|p| p.to_path_buf()))
+            .or_else(|| full.parent().map(|p| p.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let saved_base = mem::replace(&mut self.base_dir, next_base);
+        // Compile with a fresh Compiler: compile_stmt_list (NOT
+        // compile_program, which sets propagate=true) so the imported
+        // statements discard their values like the host's inline
+        // exec_stmt loop. fn_table is shared so functions defined in
+        // the imported file stay callable after this returns.
+        let mut c = Compiler::new();
+        c.fn_table = mem::replace(&mut self.fn_table, Vec::new());
+        c.compile_stmt_list(&stmts);
+        self.fn_table = c.fn_table;
+        let code = Rc::new(FnCode { instructions: c.out });
+        // Recursive execute: shares ticks/budget/try_stack/frames/stack
+        // and snapshot sampling, so traces stay one flat deterministic
+        // sequence (host budget-shared parity for free).
+        let out = self.execute(&code);
+        self.base_dir = saved_base;
+        // Discard the imported program's value (host parity: run()
+        // returns None from exec_use). Edge divergence: a top-level
+        // `return` inside an imported file surfaces here as Ok(value)
+        // and is discarded, while the host propagates the signal.
+        let _ = out;
+        Ok(())
     }
 
     // -----------------------------------------------------------------------
@@ -1590,6 +1666,12 @@ impl Vm {
                     self.agent_state.audit_entry("capability_denied", &name, ln);
                     return Err(RuntimeError::new(capability_denied_msg(&name), ln));
                 }
+            }
+            Instr::Use(path, ln) => {
+                // Imported programs load, compile and run at run time
+                // (Vm::exec_use), sharing this VM's variables, budget and
+                // trace context exactly as the host executes them inline.
+                self.exec_use(&path, ln)?;
             }
             Instr::Keep => {
                 // Propagating statement lists keep the statement's value

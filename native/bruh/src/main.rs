@@ -79,6 +79,7 @@ use std::cell::RefCell;
 use std::env;
 use std::fs;
 use std::io::BufWriter;
+use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::rc::Rc;
 
@@ -602,6 +603,9 @@ enum Stmt {
     Goal(String, Vec<Stmt>, usize),
     Intent(String, usize),
     Capability(String, usize),
+    // use: host mirror (parser.py parse_use, interpreter.py exec_use).
+    // Carries the literal path and the line of the use keyword.
+    Use(String, usize),
     Expr(Expr),
 }
 
@@ -841,8 +845,15 @@ impl Parser {
             self.advance();
             return Ok(Stmt::Continue(ln));
         }
-        if self.at_kw("use")
-            || self.at_kw("agent")
+        // use: a string literal path, relative to the importing file's
+        // directory at runtime (host parser.py parse_use).
+        if self.at_kw("use") {
+            let ln = self.line();
+            self.advance();
+            let path = self.expect_string("use")?;
+            return Ok(Stmt::Use(path, ln));
+        }
+        if self.at_kw("agent")
             || self.at_kw("goal")
             || self.at_kw("intent")
             || self.at_kw("capability")
@@ -1172,19 +1183,34 @@ impl Parser {
 struct RuntimeError {
     msg: String,
     line: usize,
+    // raw=true means msg already carries its own "line N: " prefix
+    // (lexer/parser errors propagated out of a `use`d file must not be
+    // re-prefixed; the host propagates imported-file parse errors
+    // unwrapped, with the imported file's own line numbers).
+    raw: bool,
 }
 
 impl RuntimeError {
     fn new(msg: impl Into<String>, line: usize) -> Self {
-        RuntimeError { msg: msg.into(), line }
+        RuntimeError { msg: msg.into(), line, raw: false }
+    }
+
+    // For errors whose text is already fully prefixed ("line N: msg").
+    fn raw(msg: impl Into<String>) -> Self {
+        RuntimeError { msg: msg.into(), line: 0, raw: true }
     }
 }
 
 // The host's BruhError str includes the line prefix ("line N: msg"),
-// so all top-level error printing goes through Display.
+// so all top-level error printing goes through Display. Raw errors
+// (imported-file parse errors) print as-is.
 impl std::fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "line {}: {}", self.line, self.msg)
+        if self.raw {
+            write!(f, "{}", self.msg)
+        } else {
+            write!(f, "line {}: {}", self.line, self.msg)
+        }
     }
 }
 
@@ -1278,6 +1304,11 @@ struct Engine {
     declared_fns: Vec<String>,
     // Queue 17 inc 3: agent/goal/intent state and the audit log.
     agent_state: AgentState,
+    // use: directory that relative import paths resolve against.
+    // Starts at "." (process cwd), matching the host's Interpreter
+    // base_dir init (interpreter.py 113); rebased to each importing
+    // file's directory while a `use` body runs (host exec_use).
+    base_dir: PathBuf,
 }
 
 impl Engine {
@@ -1288,6 +1319,7 @@ impl Engine {
             call_depth: 0,
             declared_fns: Vec::new(),
             agent_state: AgentState::default(),
+            base_dir: PathBuf::from("."),
         }
     }
 
@@ -1531,6 +1563,7 @@ impl Engine {
                 self.eval(expr)?;
                 Ok(Ctrl::Normal)
             }
+            Stmt::Use(path, ln) => self.exec_use(path, *ln),
         }
     }
 
@@ -1551,6 +1584,66 @@ impl Engine {
         let result = self.run_program(stmts);
         self.frames.pop();
         result
+    }
+
+    // use (host mirror: interpreter.py exec_use). Resolves the path
+    // against base_dir (unless absolute), loads and parses the file,
+    // then runs its statements INLINE in this scope - no frame push
+    // (exec_block would be wrong), so `let`s in an imported file land
+    // in the caller's frame, exactly like the host. Values are
+    // discarded; control signals (break/continue/return) propagate.
+    // base_dir is rebased to the imported file's directory for the
+    // duration (nested use re-bases further) and restored on every
+    // path, like the host's saved_dir/finally.
+    fn exec_use(&mut self, path: &str, ln: usize) -> Result<Ctrl, RuntimeError> {
+        let full = if Path::new(path).is_absolute() {
+            PathBuf::from(path)
+        } else {
+            self.base_dir.join(path)
+        };
+        let source = fs::read_to_string(&full).map_err(|e| {
+            // Documented divergence: the host embeds Python's OSError
+            // text ("[Errno 2] No such file or directory: ..."); the
+            // native build embeds Rust's io::Error Display. Only the
+            // success path is held to byte parity (differential
+            // fixtures cover success cases only).
+            RuntimeError::new(format!("use: cannot load '{}': {}", path, e), ln)
+        })?;
+        // Lex/parse errors from an imported file carry the imported
+        // file's own line numbers, already prefixed; propagate them raw
+        // so the message is not double-prefixed (host propagates
+        // imported-file ParseErrors unwrapped).
+        let toks = tokenize(&source).map_err(RuntimeError::raw)?;
+        let program = Parser::new(toks).parse_program().map_err(RuntimeError::raw)?;
+        // Rebase: host uses dirname(abspath(full)); canonicalize also
+        // resolves symlinks, with a lexical-parent fallback.
+        let next_base = full
+            .canonicalize()
+            .ok()
+            .and_then(|c| c.parent().map(|p| p.to_path_buf()))
+            .or_else(|| full.parent().map(|p| p.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let saved = std::mem::replace(&mut self.base_dir, next_base);
+        let mut signal = Ctrl::Normal;
+        let mut failure = None;
+        for st in &program {
+            match self.exec_stmt(st) {
+                Ok(Ctrl::Normal) => {}
+                Ok(other) => {
+                    signal = other;
+                    break;
+                }
+                Err(e) => {
+                    failure = Some(e);
+                    break;
+                }
+            }
+        }
+        self.base_dir = saved;
+        match failure {
+            Some(e) => Err(e),
+            None => Ok(signal),
+        }
     }
 
     fn call_function(&mut self, f: &Rc<FnDef>, args: Vec<Value>) -> Result<Value, RuntimeError> {

@@ -388,8 +388,10 @@ Two implementation facts worth recording:
 
 - Delivery is prelude concatenation (stdlib source ahead of program
   source), the same pattern the `compile` subcommand uses for its
-  embedded toolchain. Native `use` does not exist yet, and the
-  spec forbids leaning on it (clause SL-3).
+  embedded toolchain. Native `use` did not exist when slice 1 landed,
+  and the spec forbids leaning on it (clause SL-3). It has since
+  landed - see the next subsection - but prelude delivery stays:
+  loading the stdlib via `use` is optional later work.
 - The language has no type-test primitive (`describe()` takes no
   arguments, `num()` coerces strings), so `std_sum` cannot ask "is
   this a number?" directly. It guards the addition with a
@@ -401,6 +403,60 @@ Two implementation facts worth recording:
 Because the stdlib adds zero builtins, the host/native feature
 differential (pinned by `native/test_agent.py`) is unchanged by
 construction: both engines still expose the same 13 names.
+
+### Native `use` (queue 19 follow-up): modules arrive on both tiers
+
+The native runtime now implements `use "path"` on both execution
+tiers - the AST engine in `src/main.rs` and the bytecode VM in
+`src/vm.rs` - matching the host reference (`bruh/interpreter.py`,
+`exec_use`). The semantics are the host's, probed empirically rather
+than assumed:
+
+- Resolution: relative paths resolve against a base directory that
+  starts as the process cwd (`.`) for the top-level program - not the
+  program file's own directory - and re-bases to the imported file's
+  canonicalized parent for nested imports. Running a file that itself
+  uses relative imports directly therefore depends on the cwd on all
+  three engines, host included.
+- Execution: the imported program is parsed, then executed inline in
+  the importing scope. Functions and variables defined by the import
+  are visible to the importer; the imported program's value is
+  discarded. Signals (break/continue) and errors propagate out of the
+  import.
+- VM tier: `use` is a real instruction (`Instr::Use`) executed by
+  `Vm::exec_use`, which compiles the imported statements with a fresh
+  compiler sharing the same function table and then re-enters the
+  dispatch loop recursively - so ticks, budget, try-stack and snapshot
+  sampling stay one flat deterministic sequence, giving budget-shared
+  host parity for free. Snapshots and trace replay are unaffected.
+- Parity evidence: `native/fixtures/use_main.bru` is a differential
+  fixture (host/AST/VM byte-identical stdout, deterministic snapshots)
+  covering relative resolution, functions and variables from the
+  import, and nested-import re-basing. Load-failure cases are
+  deliberately not fixtures (see divergences); they were verified
+  manually on all tiers, and agent-tier eval with `use` was verified
+  through the agent protocol.
+
+Two documented divergences from the host, both in error text only:
+
+- Load failures embed the platform I/O detail: the host embeds Python
+  `OSError` text (`[Errno 2] No such file or directory: ...`), native
+  embeds Rust `io::Error` text. The message shape
+  (`line N: use: cannot load '<path>': <detail>`) is identical.
+- A top-level `return` inside an imported file: the host propagates
+  the signal and the AST tier matches, but the bytecode VM discards
+  it along with the imported program's value.
+
+The host has no import-cycle guard; circular imports recurse on both
+sides (the host eventually hits Python's recursion limit). The native
+tiers match that shape rather than inventing better behavior -
+improving cycles is a language decision for a future spec, not a
+silent native divergence.
+
+`bruh compile` (queue 18) does not handle `use` in target programs;
+the compile0 subset is unchanged. Native executable generation
+(queue 21) must decide how imports are resolved or inlined at
+compile time.
 
 ### What the failure tells the native design
 

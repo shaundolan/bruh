@@ -194,7 +194,14 @@ last-value semantics. `declare-capability` consults the
 embedder-owned grant set (AU-1b, supplied by `bruh agent
 --grant`): an ungranted name audits a `capability_denied` record
 and then raises the AU-1 safety-gate error, matching the shipped
-gate. `check-capability` remains reserved; enforcement is inline
+gate. The queue-19 follow-up extends the inventory with `use`,
+which loads, parses and executes an imported file inline:
+the AST tier runs it directly, and the VM tier's `use`
+instruction shares the function table, tick budget,
+try-stack and snapshot context of the importing program so
+traces stay one flat deterministic sequence. The differential
+fixture `native/fixtures/use_main.bru` exercises it.
+`check-capability` remains reserved; enforcement is inline
 in the `call` arm. The exact encoding is queue 15's choice;
 the instruction *inventory* is this spec's contract because it is
 what the conformance fixtures exercise.

@@ -7,7 +7,7 @@
 // tiers must stay byte-identical to each other and to the Python
 // oracle on the conformance fixtures (native/run_differential.py runs
 // all three ways). Execution snapshots (IR-3) land in the VM tier:
-// --snapshot-out PATH --snapshot-each N append deterministic JSONL
+// --snapshot-out PATH --snapshot-each N write deterministic JSONL
 // machine-state records for replay/evidence.
 //
 // Semantics follow the Python reference implementation (the oracle):
@@ -38,11 +38,8 @@
 //     propagate through try.
 //
 // Known limits (recorded, not inherited - spec section 6):
-//   - Builtins: print/str/len/num/error/map/filter/reduce/keys/sort/
-//     range are native with host-exact arity text and error messages.
-//     describe/audit remain unported (they need interpreter
-//     introspection state the native engine does not carry yet) and
-//     report "unknown function or capability".
+//   - The 13 host builtins include describe and audit. Native
+//     introspection covers the supported statement subset.
 //   - range() with step 0: the host's Python range() raises an
 //     uncaught ValueError (traceback, no "Error:" prefix); the native
 //     engine reports a bruh error "range() step cannot be zero"
@@ -74,9 +71,9 @@
 //     pc, instr, ticks, budget, stack, frames, calls, loops, traps,
 //     grants. grants is reserved empty until capability statements
 //     land (queue 17); closures record by name. Non-finite floats are
-//     quoted strings (JSON has no NaN/Infinity). The writer is flushed
-//     before exit on every path, so a budget error still leaves the
-//     snapshots recorded up to that point.
+//     quoted strings (JSON has no NaN/Infinity). A v2 end record
+//     includes the final visible state, output, and any runtime error.
+//     Write and flush failures fail the run.
 
 use std::cell::RefCell;
 use std::env;
@@ -325,6 +322,52 @@ fn read_index(obj: &Value, idx: &Value) -> Result<Value, String> {
         }
         other => Err(format!("cannot index into {}", stringify(other))),
     }
+}
+
+// Both native tiers evaluate every literal value in source order.
+// A repeated key replaces the value at its first insertion position.
+fn map_literal(pairs: impl IntoIterator<Item = (String, Value)>) -> Value {
+    let mut out = Vec::new();
+    let mut positions = std::collections::HashMap::new();
+    for (key, value) in pairs {
+        let i = *positions.entry(key.clone()).or_insert(out.len());
+        if i == out.len() {
+            out.push((key, value));
+        } else {
+            out[i].1 = value;
+        }
+    }
+    Value::Map(out)
+}
+
+// Retain the root and its siblings when assigning through multiple
+// indices. The caller commits this copy only after the full write succeeds.
+fn write_path(root: &mut Value, indices: &[Value], value: Value) -> Result<(), String> {
+    let (last, parents) = indices.split_last().ok_or("missing assignment index")?;
+    let mut target = root;
+    for (pos, idx) in parents.iter().enumerate() {
+        target = match (target, idx) {
+            (Value::Map(pairs), Value::Str(k)) => pairs.iter_mut()
+                .find(|(key, _)| key == k)
+                .map(|(_, v)| v)
+                .ok_or_else(|| format!("no key '{}' in map", k))?,
+            (Value::List(items), Value::Int(n)) => {
+                let len = items.len();
+                let i = if *n < 0 { *n + len as i64 } else { *n };
+                items.get_mut(i as usize)
+                    .ok_or_else(|| format!("index {} out of range (length {})", i, len))?
+            }
+            // Reuse the read diagnostics for non-containers and bad keys.
+            (other, index) => {
+                let mut child = read_index(other, index)?;
+                for next in &parents[pos + 1..] {
+                    child = read_index(&child, next)?;
+                }
+                return write_index(&mut child, last, value);
+            }
+        };
+    }
+    write_index(target, last, value)
 }
 
 fn write_index(obj: &mut Value, idx: &Value, value: Value) -> Result<(), String> {
@@ -1203,11 +1246,7 @@ impl Engine {
                 let mut obj = self.lookup(name).ok_or_else(|| {
                     RuntimeError::new(format!("undefined variable '{}'", name), *ln)
                 })?;
-                for i in &idxs[..idxs.len() - 1] {
-                    obj = read_index(&obj, i).map_err(|m| RuntimeError::new(m, *ln))?;
-                }
-                write_index(&mut obj, idxs.last().unwrap(), value)
-                    .map_err(|m| RuntimeError::new(m, *ln))?;
+                write_path(&mut obj, &idxs, value).map_err(|m| RuntimeError::new(m, *ln))?;
                 self.set(name, obj, *ln)?;
                 Ok(Ctrl::Normal)
             }
@@ -1425,7 +1464,7 @@ impl Engine {
                 for (k, v) in pairs {
                     out.push((k.clone(), self.eval(v)?));
                 }
-                Ok(Value::Map(out))
+                Ok(map_literal(out))
             }
             Expr::Un(op, inner, ln) => {
                 let v = self.eval(inner)?;
@@ -1676,6 +1715,16 @@ fn json_quote(item: &str) -> String {
     out
 }
 
+fn print_text(vals: &[Value], line: usize) -> Result<String, RuntimeError> {
+    if vals.len() != 1 {
+        return Err(RuntimeError::new(
+            format!("print() takes 1-1 arguments, got {}", vals.len()),
+            line,
+        ));
+    }
+    Ok(stringify(&vals[0]))
+}
+
 // The single builtin implementation. `invoke` runs a user function with
 // the given arguments; it is the only way map/filter/reduce touch
 // closures, so builtin behavior is identical in the AST engine and the VM.
@@ -1690,14 +1739,7 @@ fn call_builtin(
 ) -> Result<Value, RuntimeError> {
     match name {
         "print" => {
-            if vals.len() != 1 {
-                return Err(RuntimeError::new(
-                    format!("print() takes 1-1 arguments, got {}", vals.len()),
-                    line,
-                ));
-            }
-            let text = stringify(&vals[0]);
-            println!("{}", text);
+            println!("{}", print_text(&vals, line)?);
             Ok(Value::Null)
         }
         "str" => {
@@ -2053,7 +2095,7 @@ fn arith(left: &Value, right: &Value, op: &str, line: usize) -> Result<Value, Ru
 enum JValue {
     Null,
     Bool(bool),
-    Int(i64),
+    Int(i128),
     Float(f64),
     Str(String),
     List(Vec<JValue>),
@@ -2200,10 +2242,17 @@ impl<'a> JsonReader<'a> {
                         _ => return Err("unknown escape".into()),
                     }
                 }
+                0..=0x1f => return Err("unescaped control character".into()),
+                0x20..=0x7f => s.push(c as char),
                 _ => {
-                    // The writer escapes control chars, so raw bytes here
-                    // are UTF-8 continuation bytes or printable text.
-                    s.push(c as char);
+                    let start = self.i - 1;
+                    let mut end = self.i;
+                    while end < self.b.len() && self.b[end] & 0xc0 == 0x80 {
+                        end += 1;
+                    }
+                    s.push_str(std::str::from_utf8(&self.b[start..end])
+                        .map_err(|_| "bad UTF-8 in string")?);
+                    self.i = end;
                 }
             }
         }
@@ -2222,30 +2271,45 @@ impl<'a> JsonReader<'a> {
         }
         let text = std::str::from_utf8(&self.b[start..self.i])
             .map_err(|_| "bad number".to_string())?;
+        let unsigned = text.trim_start_matches('-');
+        if unsigned.starts_with('0') && unsigned.as_bytes().get(1).is_some_and(u8::is_ascii_digit) {
+            return Err("leading zero in number".into());
+        }
+        if let Some((_, fraction)) = text.split_once('.') {
+            if !fraction.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                return Err("missing digits after decimal point".into());
+            }
+        }
         if text.contains('.') || text.contains('e') || text.contains('E') {
-            text.parse::<f64>()
-                .map(JValue::Float)
-                .map_err(|_| format!("bad float '{}'", text))
+            match text.parse::<f64>() {
+                Ok(f) if f.is_finite() => Ok(JValue::Float(f)),
+                _ => Err(format!("bad float '{}'", text)),
+            }
         } else {
-            text.parse::<i64>()
-                .map(JValue::Int)
-                .map_err(|_| format!("bad integer '{}'", text))
+            // Older writers printed large finite floats in fixed notation.
+            match text.parse::<i128>() {
+                Ok(i) => Ok(JValue::Int(i)),
+                Err(_) => match text.parse::<f64>() {
+                    Ok(f) if f.is_finite() => Ok(JValue::Float(f)),
+                    _ => Err(format!("bad integer '{}'", text)),
+                },
+            }
         }
     }
 }
 
 // Snapshot record, parsed from one JSONL line.
 struct SnapshotRecord {
-    seq: i64,
-    pc: i64,
+    seq: i128,
+    pc: i128,
     instr: String,
-    ticks: i64,
-    budget: Option<i64>,
+    ticks: i128,
+    budget: Option<i128>,
     stack: Vec<JValue>,
     frames: Vec<Vec<(String, JValue)>>,
     calls: Vec<String>,
-    loops: Vec<(String, i64)>,
-    traps: Vec<i64>,
+    loops: Vec<(String, i128)>,
+    traps: Vec<i128>,
     grants: usize,
 }
 
@@ -2257,12 +2321,57 @@ fn jget<'v>(v: &'v JValue, key: &str) -> Option<&'v JValue> {
     }
 }
 
-fn parse_record(line: &str, n: usize) -> Result<SnapshotRecord, String> {
+fn trace_json(line: &str) -> Result<JValue, String> {
     let mut r = JsonReader {
         b: line.as_bytes(),
         i: 0,
     };
     let v = r.value()?;
+    r.ws();
+    if r.peek().is_some() {
+        return Err(format!("trailing data at byte {}", r.i));
+    }
+    Ok(v)
+}
+
+struct TraceEnd {
+    each: u64,
+    ticks: u64,
+    budget: Option<u64>,
+    failed: bool,
+}
+
+fn trace_end(v: &JValue) -> Result<TraceEnd, String> {
+    if !matches!(jget(v, "end"), Some(JValue::Int(2))) {
+        return Err("missing v2 end record, regenerate with --snapshot-out".into());
+    }
+    let counter = |name: &str| match jget(v, name) {
+        Some(JValue::Int(n)) => u64::try_from(*n).map_err(|_| format!("invalid {}", name)),
+        _ => Err(format!("missing or invalid {}", name)),
+    };
+    let each = counter("each")?;
+    let ticks = counter("ticks")?;
+    let budget = match jget(v, "budget") {
+        Some(JValue::Null) => None,
+        _ => Some(counter("budget")?),
+    };
+    if each == 0 || budget.is_some_and(|b| ticks > b) {
+        return Err("invalid trace cadence or dispatch count".into());
+    }
+    let failed = match jget(v, "error") {
+        Some(JValue::Null) => false,
+        Some(JValue::Str(_)) => true,
+        _ => return Err("invalid end error".into()),
+    };
+    for field in ["prints", "stack", "frames", "calls", "loops", "traps", "grants"] {
+        if !matches!(jget(v, field), Some(JValue::List(_))) {
+            return Err(format!("invalid end field {}", field));
+        }
+    }
+    Ok(TraceEnd { each, ticks, budget, failed })
+}
+
+fn parse_record(v: JValue, n: usize) -> Result<SnapshotRecord, String> {
     let bad = |what: &str| format!("record {}: bad {}", n, what);
     let int_field = |v: &JValue, what: &str| match v {
         JValue::Int(i) => Ok(*i),
@@ -2391,13 +2500,7 @@ fn render_jval(v: &JValue) -> String {
         JValue::Null => "null".to_string(),
         JValue::Bool(b) => b.to_string(),
         JValue::Int(n) => n.to_string(),
-        JValue::Float(f) => {
-            if f.is_finite() && f.fract() == 0.0 {
-                format!("{}", *f as i64)
-            } else {
-                format!("{}", f)
-            }
-        }
+        JValue::Float(f) => format!("{:?}", f),
         JValue::Str(s) => json_quote(s),
         JValue::List(items) => {
             let parts: Vec<String> = items.iter().map(render_jval).collect();
@@ -2448,7 +2551,7 @@ fn print_record_detail(rec: &SnapshotRecord) {
 fn run_inspect(args: &[String]) -> ! {
     let usage = "usage: bruh inspect <snapshots.jsonl> [--seq N | --all]";
     let mut path: Option<String> = None;
-    let mut mode_seq: Option<i64> = None;
+    let mut mode_seq: Option<i128> = None;
     let mut mode_all = false;
     let mut i = 0;
     while i < args.len() {
@@ -2457,7 +2560,7 @@ fn run_inspect(args: &[String]) -> ! {
                 eprintln!("{}", usage);
                 exit(2);
             }
-            match args[i + 1].parse::<i64>() {
+            match args[i + 1].parse::<i128>() {
                 Ok(_n) if mode_all => {
                     eprintln!("Error: --seq and --all cannot combine");
                     exit(2);
@@ -2500,21 +2603,37 @@ fn run_inspect(args: &[String]) -> ! {
         }
     };
     let mut records: Vec<SnapshotRecord> = Vec::new();
+    let mut end = None;
     for (n, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
-        match parse_record(line, n + 1) {
-            Ok(rec) => records.push(rec),
-            Err(e) => {
-                eprintln!("Error: snapshot line {}: {}", n + 1, e);
-                exit(1);
-            }
+        let fail = |e: String| -> ! {
+            eprintln!("Error: snapshot line {}: {}", n + 1, e);
+            exit(1);
+        };
+        if end.is_some() {
+            fail("unexpected record after end".into());
+        }
+        let v = trace_json(line).unwrap_or_else(|e| fail(e));
+        if jget(&v, "end").is_some() {
+            end = Some(trace_end(&v).unwrap_or_else(|e| fail(e)));
+        } else {
+            records.push(parse_record(v, n + 1).unwrap_or_else(|e| fail(e)));
         }
     }
-    if records.is_empty() {
+    if records.is_empty() && end.is_none() {
         eprintln!("Error: {} contains no snapshot records", path);
         exit(1);
+    }
+    if mode_seq.is_none() {
+        if let Some(end) = &end {
+            println!("end ticks={} each={} outcome={}", end.ticks, end.each,
+                     if end.failed { "error" } else { "ok" });
+            if records.is_empty() {
+                exit(0);
+            }
+        }
     }
     if mode_all {
         for rec in &records {
@@ -2554,16 +2673,8 @@ fn run_inspect(args: &[String]) -> ! {
 
 // bruh verify <program.bru> <snapshots.jsonl>
 //
-// Replays the program with cadence-1 snapshots (every dispatch recorded
-// to a temp file) and checks each evidence record against the live
-// dispatch it claims: seq, pc, instruction and tick must all agree. The
-// snapshot cadence and budget are taken from the evidence itself - the
-// budget matters because a budgeted run stops at the same dispatch in
-// both runs. A replay that ends in a runtime error is not a failure by
-// itself: if the evidence also ends there, the runs agree. Any mismatch
-// or any dispatch beyond the recorded evidence is a verification
-// failure. This is the reader-side counterpart of `inspect` and the
-// seed of replay (queue 17).
+// Compare every sampled state and the final result in canonical writer
+// format. A match only describes this trace. Replay executes the program.
 fn run_verify(args: &[String]) -> ! {
     let usage = "usage: bruh verify <program.bru> <snapshots.jsonl>";
     let mut positional: Vec<String> = Vec::new();
@@ -2588,48 +2699,18 @@ fn run_verify(args: &[String]) -> ! {
             exit(2);
         }
     };
-    let mut evidence: Vec<SnapshotRecord> = Vec::new();
-    for (n, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        match parse_record(line, n + 1) {
-            Ok(rec) => evidence.push(rec),
-            Err(e) => {
-                eprintln!("Error: snapshot line {}: {}", n + 1, e);
-                exit(1);
-            }
-        }
-    }
-    if evidence.is_empty() {
-        eprintln!("Error: {} contains no snapshot records", evid_path);
+    let end = text.lines().next_back()
+        .ok_or_else(|| "empty trace, regenerate with --snapshot-out".to_string())
+        .and_then(trace_json)
+        .and_then(|v| trace_end(&v))
+        .unwrap_or_else(|e| {
+            eprintln!("Error: {}", e);
+            exit(1);
+        });
+    if text.lines().count() as u64 - 1 != end.ticks / end.each {
+        eprintln!("Error: trace mismatch in sample count");
         exit(1);
     }
-    // The evidence must sit on a constant cadence: record with seq s was
-    // taken at dispatch (s+1)*cadence, and ticks now count every
-    // dispatch, so ticks must equal the dispatch number.
-    let first = &evidence[0];
-    if first.ticks <= 0 {
-        eprintln!("Error: first record has ticks {}; cannot place it on the dispatch timeline", first.ticks);
-        exit(1);
-    }
-    let cadence = first.ticks;
-    let budget = first.budget;
-    for (n, r) in evidence.iter().enumerate() {
-        if r.budget != budget {
-            eprintln!("Error: record {} carries a different budget than record {}", r.seq, first.seq);
-            exit(1);
-        }
-        if n > 0 && r.seq != evidence[n - 1].seq + 1 {
-            eprintln!("Error: record {} does not follow seq {} contiguously", r.seq, evidence[n - 1].seq);
-            exit(1);
-        }
-        if r.ticks != (r.seq + 1) * cadence {
-            eprintln!("Error: record {} sits at ticks {} but the cadence grid puts it at {}", r.seq, r.ticks, (r.seq + 1) * cadence);
-            exit(1);
-        }
-    }
-    // Replay the program with every dispatch recorded.
     let src = match fs::read_to_string(prog_path) {
         Ok(s) => s,
         Err(e) => {
@@ -2651,70 +2732,19 @@ fn run_verify(args: &[String]) -> ! {
             exit(1);
         }
     };
-    let tmp = env::temp_dir().join(format!("bruh-verify-{}.jsonl", ::std::process::id()));
-    let file = match fs::File::create(&tmp) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("Error: cannot write {}: {}", tmp.display(), e);
-            exit(2);
-        }
-    };
-    let mut vm = vm::Vm::new(budget.map(|b| b as u64));
-    vm.set_snapshots(BufWriter::new(file), 1);
-    let run_result = vm.run_program(&stmts);
-    // run_program flushes snapshots on every exit path, including error
-    // exits, so the replay trace is complete before we read it.
-    let live = match fs::read_to_string(&tmp) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("Error: cannot read replay trace {}: {}", tmp.display(), e);
-            exit(2);
-        }
-    };
-    let _ = fs::remove_file(&tmp);
-    if let Err(err) = &run_result {
-        eprintln!("note: replay ended with an error: {}", err);
-    }
-    let live_lines: Vec<&str> = live.lines().filter(|l| !l.trim().is_empty()).collect();
-    for r in &evidence {
-        let idx = r.ticks as usize - 1;
-        if idx >= live_lines.len() {
-            eprintln!("Error: record {} references dispatch {} but the replay produced {} dispatches", r.seq, r.ticks, live_lines.len());
-            exit(1);
-        }
-        let lr = match parse_record(live_lines[idx], idx + 1) {
-            Ok(r2) => r2,
-            Err(e) => {
-                eprintln!("Error: replay line {}: {}", idx + 1, e);
-                exit(1);
-            }
-        };
-        // The replay records every dispatch, so its seq counts dispatches:
-        // lr.seq must equal ticks - 1. The evidence's own seq was already
-        // checked for contiguity and cadence placement, so here we compare
-        // pc/instr/ticks and tie the replay seq back to the evidence tick.
-        if lr.pc != r.pc || lr.instr != r.instr || lr.ticks != r.ticks || lr.seq as i64 != r.ticks - 1 {
-            eprintln!(
-                "Error: record {} (dispatch {}): evidence says pc {} instr {} ticks {}; replay gives pc {} instr {} ticks {}",
-                r.seq, r.ticks, r.pc, r.instr, r.ticks, lr.pc, lr.instr, lr.ticks
-            );
-            exit(1);
-        }
-    }
-    // Grid-aware tail check: evidence legitimately stops at the last cadence
-    // point before the run ends, so extra live dispatches are fine as long as
-    // the replay never reached the next grid point (where a record would have
-    // been due). If it did, the evidence was truncated and the check fails.
-    let last_covered = evidence.last().unwrap().ticks;
-    let next_due = last_covered + cadence;
-    if live_lines.len() as i64 >= next_due {
-        eprintln!(
-            "Error: replay produced {} dispatches but the evidence stops at {} (the next record was due at {})",
-            live_lines.len(), last_covered, next_due
-        );
+    let mut vm = vm::Vm::new(end.budget);
+    vm.set_replay(text, end.each, end.ticks);
+    let result = vm.run_program(&stmts);
+    if let Some(e) = vm.trace_error() {
+        eprintln!("Error: {}", e);
         exit(1);
     }
-    println!("verified {} snapshot records covering {} dispatches", evidence.len(), live_lines.len());
+    if let Err(e) = result {
+        eprintln!("trace matched, execution failed: {}", e);
+        exit(1);
+    }
+    println!("trace matched: {} samples, {} dispatches, outcome=ok",
+             end.ticks / end.each, end.ticks);
     exit(0);
 }
 
@@ -2741,8 +2771,7 @@ fn main() {
         run_inspect(&raw[1..]);
     }
     // 'bruh verify <program.bru> <snapshots.jsonl>' replays a program with
-    // cadence-1 snapshots and checks every recorded dispatch (seq/pc/instr/
-    // ticks) against the live run; cadence and budget come from the evidence.
+    // the recorded cadence and compares sampled state and terminal evidence.
     if raw.first().map(|s| s == "verify").unwrap_or(false) {
         run_verify(&raw[1..]);
     }
@@ -2790,6 +2819,14 @@ fn main() {
     }
     // Snapshots are a VM-tier feature (IR-3); the AST tier has no
     // instruction stream to record.
+    if budget.is_some() && !use_vm {
+        eprintln!("Error: --budget requires --vm");
+        exit(2);
+    }
+    if snap_each.is_some() && snap_out.is_none() {
+        eprintln!("Error: --snapshot-each requires --snapshot-out");
+        exit(2);
+    }
     if (snap_out.is_some() || snap_each.is_some()) && !use_vm {
         eprintln!("Error: --snapshot-out/--snapshot-each require --vm");
         exit(2);

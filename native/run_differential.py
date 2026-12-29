@@ -5,7 +5,8 @@ The Python implementation is the behavioral oracle for the migration
 the program three ways - once through the Python Interpreter, once
 through the native bruh.exe AST engine, and once through the native
 bytecode VM tier (--vm) - and requires all three outputs to be
-byte-identical. It then runs the VM tier twice more with execution
+identical in exit status, stdout and stderr after platform newline
+conversion. It then runs the VM tier twice more with execution
 snapshots enabled (--snapshot-out/--snapshot-each, IR-3) and requires
 the two JSONL snapshot files to be byte-identical: the deterministic
 replay/evidence contract from docs/native-spec.md.
@@ -17,6 +18,7 @@ chain. Usage:
 """
 
 import os
+from pathlib import Path
 import subprocess
 import sys
 import tempfile
@@ -47,6 +49,10 @@ FIXTURES = [
     os.path.join(ROOT, "tests", "conformance", "fixtures", "try_fallback.bru"),
     os.path.join(ROOT, "tests", "conformance", "fixtures", "error_builtin.bru"),
     os.path.join(ROOT, "native", "fixtures", "stage2_representation.bru"),
+    # These diverge in bruh0, but already agree across both native tiers.
+    *[os.path.join(ROOT, "tests", "conformance", "fixtures", "divergent", name + ".bru")
+      for name in ("escaping_closure", "error_arity_mismatch", "error_unknown_function",
+                   "error_undefined_var", "host_only_sort_range")],
     # Queue-16 parity fixtures: host-vs-native comparisons, equality and
     # float rendering pinned probe-by-probe before these landed.
     os.path.join(ROOT, "native", "fixtures", "comparison_semantics.bru"),
@@ -60,65 +66,43 @@ FIXTURES = [
 
 
 def default_exe():
-    return os.path.join(ROOT, "native", "bruh", "target", "release", "bruh.exe")
+    return os.path.join(ROOT, "native", "bruh", "target", "release",
+                        "bruh.exe" if os.name == "nt" else "bruh")
 
 
 def host_run(path):
-    """Run a fixture through the Python oracle. Returns (status, text).
-
-    status is 'ok' when the program ran, or 'error' with the exception
-    text when the host raised. The oracle's own stdout echo is captured
-    so only this harness's report reaches the console.
-    """
+    """Capture all output, including blank lines and output before a trap."""
     import contextlib
-    import io as _io
-
+    import io
     from bruh.interpreter import Interpreter, BruhError
 
-    source = open(path, encoding="utf-8").read()
-    interp = Interpreter()
+    source = Path(path).read_text(encoding="utf-8")
+    buf = io.StringIO()
     try:
-        with contextlib.redirect_stdout(_io.StringIO()):
-            interp.run_source(source)
-    except BruhError as exc:  # oracle-side failure
-        return "error", "Error: %s" % exc
-    return "ok", "\n".join(interp.output)
+        with contextlib.redirect_stdout(buf):
+            Interpreter().run_source(source)
+    except BruhError as exc:
+        return 1, buf.getvalue(), "Error: %s\n" % exc
+    return 0, buf.getvalue(), ""
 
 
-def native_run(exe, path, vm=False):
-    """Run a fixture through bruh.exe. Returns (status, text).
-
-    vm=True selects the bytecode VM tier (--vm); the default exercises
-    the AST-walking engine.
-    """
-    argv = [exe]
-    if vm:
-        argv.append("--vm")
-    argv.append(path)
-    proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8")
-    if proc.returncode == 0:
-        return "ok", proc.stdout.strip("\n")
-    return "error", (proc.stderr or proc.stdout).strip()
+def native_run(exe, path, vm=False, flags=()):
+    argv = [exe] + (["--vm"] if vm else []) + list(flags) + [path]
+    proc = subprocess.run(argv, capture_output=True, encoding="utf-8", timeout=15)
+    return proc.returncode, proc.stdout, proc.stderr
 
 
-def snapshot_deterministic(exe, path, each=1):
-    """IR-3 determinism check: run the VM twice with execution
-    snapshots and require the two JSONL files to be byte-identical.
-
-    Cadence 1 snapshots EVERY dispatch, so even fixtures that error on
-    the third instruction leave evidence. Snapshot files survive error
-    runs too (the writer is flushed before exit on every path).
-    """
+def snapshot_deterministic(exe, path, expected, each=1):
+    """Snapshotting must preserve behavior and emit reproducible evidence."""
     blobs = []
-    for tag in ("a", "b"):
-        fd, tmp = tempfile.mkstemp(suffix=".jsonl", prefix="bruh_snap_")
-        os.close(fd)
-        argv = [exe, "--vm", "--snapshot-out", tmp, "--snapshot-each", str(each), path]
-        subprocess.run(argv, capture_output=True)
-        with open(tmp, "rb") as f:
-            blobs.append(f.read())
-        os.remove(tmp)
-    return len(blobs[0]) > 0 and blobs[0] == blobs[1]
+    with tempfile.TemporaryDirectory() as tmp:
+        for tag in ("a", "b"):
+            trace = Path(tmp) / (tag + ".jsonl")
+            flags = ["--snapshot-out", str(trace), "--snapshot-each", str(each)]
+            if native_run(exe, path, vm=True, flags=flags) != expected:
+                return False
+            blobs.append(trace.read_bytes())
+    return bool(blobs[0]) and blobs[0] == blobs[1]
 
 
 def main():
@@ -133,25 +117,21 @@ def main():
     failures = 0
     for path in FIXTURES:
         name = os.path.relpath(path, ROOT).replace(os.sep, "/")
-        host_status, host_text = host_run(path)
-        ast_status, ast_text = native_run(exe, path)
-        vm_status, vm_text = native_run(exe, path, vm=True)
-        snap_ok = snapshot_deterministic(exe, path)
-        # Error fixtures pass when all three engines fail with identical
-        # status and text; success fixtures require all three to succeed.
-        # Snapshots must be byte-identical across two identical VM runs.
-        if host_status == ast_status == vm_status and host_text == ast_text == vm_text and snap_ok:
+        host = host_run(path)
+        ast = native_run(exe, path)
+        vm = native_run(exe, path, vm=True)
+        snap_ok = snapshot_deterministic(exe, path, vm)
+        if host == ast == vm and snap_ok:
             print("PASS  %s" % name)
         else:
             failures += 1
             print("FAIL  %s" % name)
-            print("  host status=%s output=%r" % (host_status, host_text))
-            print("  ast  status=%s output=%r" % (ast_status, ast_text))
-            print("  vm   status=%s output=%r" % (vm_status, vm_text))
-            print("  snapshots deterministic: %s" % snap_ok)
+            for tier, result in (("host", host), ("ast", ast), ("vm", vm)):
+                print("  %s (exit, stdout, stderr) = %r" % (tier, result))
+            print("  snapshots deterministic and behavior preserved: %s" % snap_ok)
 
     total = len(FIXTURES)
-    print("%d/%d fixtures byte-identical across host/ast/vm, snapshots deterministic"
+    print("%d/%d fixtures matched across host/ast/vm, snapshots deterministic"
           % (total - failures, total))
     return 0 if failures == 0 else 1
 

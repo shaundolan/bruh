@@ -32,8 +32,8 @@
 // through try like host exception classes.
 //
 // Execution snapshots (IR-3): with --snapshot-out PATH and
-// --snapshot-each N the VM appends one JSON object per line capturing
-// full machine state before every Nth instruction dispatch (instruction
+// --snapshot-each N the VM writes one JSON object per line capturing
+// visible machine state before every Nth instruction dispatch (instruction
 // pointer, value stack, variable environments, call/loop/trap stacks,
 // budget counters). Snapshots are deterministic: the same program and
 // flags produce byte-identical files across runs (the replay contract
@@ -43,13 +43,13 @@
 
 use std::cell::RefCell;
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufRead, BufWriter, Cursor, Lines, Write};
 use std::mem;
 use std::rc::Rc;
 
 use crate::{
     binary_op, call_builtin, is_builtin_name, read_index, stringify, truthy, unary_op,
-    write_index, Frame, FnDef, RuntimeError, Stmt, Value,
+    write_path, Frame, FnDef, RuntimeError, Stmt, Value,
 };
 use crate::{Expr, Fallback};
 
@@ -186,7 +186,7 @@ fn json_value(v: &Value, out: &mut String) {
         Value::Int(i) => out.push_str(&i.to_string()),
         Value::Float(f) => {
             if f.is_finite() {
-                out.push_str(&f.to_string());
+                out.push_str(&format!("{:?}", f));
             } else {
                 json_escape(&f.to_string(), out);
             }
@@ -513,17 +513,13 @@ impl Compiler {
 // ---------------------------------------------------------------------------
 
 // The unwind primitive: stack lengths captured at loop/try/call entry.
-// IR-3 execution snapshots will serialize exactly this plus the instruction
-// pointer, call stack, value stack and variable environments.
+// The trace summarizes control stacks. These unwind marks are private
+// runtime data and cannot be reconstructed from a sample.
 #[derive(Clone, Copy)]
 struct Mark {
     frames_len: usize,
     stack_len: usize,
-    // Loop contexts unwind explicitly (Break/Continue/ForEnd manage their
-    // own pops), so the mark records this for IR-3 snapshots only.
-    #[allow(dead_code)]
     loop_stack_len: usize,
-    #[allow(dead_code)] // captured for IR-3 snapshots; unused by unwinding
     try_stack_len: usize,
     call_stack_len: usize,
 }
@@ -556,6 +552,18 @@ enum StepOut {
     Ret(Value),
 }
 
+// A replay compares the canonical JSONL as the VM produces it. No
+// second file, and no cadence-1 expansion of sparsely sampled traces.
+enum TraceSink {
+    Record(BufWriter<File>),
+    Replay { lines: Lines<Cursor<String>>, ticks: u64 },
+}
+
+enum Sample<'a> {
+    Dispatch(usize, &'a Instr),
+    End(Option<&'a RuntimeError>),
+}
+
 pub struct Vm {
     frames: Vec<Frame>,
     stack: Vec<Value>,
@@ -568,14 +576,12 @@ pub struct Vm {
     // Queue-16: mirrors host Interpreter.functions via MakeFn execution
     // (execution order, deduped); feeds the shared describe() builtin.
     declared_fns: Vec<String>,
-    // IR-3 execution snapshots: writer + cadence + counters. snap_each
-    // is 0 when snapshots are off; snap_seq numbers the emitted records
-    // from 0; snap_count counts dispatches so records land every
-    // snap_each instructions (deterministic: no wall-clock or entropy).
-    snap_writer: Option<BufWriter<File>>,
+    trace: Option<TraceSink>,
     snap_each: u64,
     snap_seq: u64,
-    snap_count: u64,
+    prints: Vec<String>,
+    // Infrastructure errors must survive any language-level fallback.
+    trace_error: Option<String>,
 }
 
 impl Vm {
@@ -590,27 +596,53 @@ impl Vm {
             ticks: 0,
             fn_table: Vec::new(),
             declared_fns: Vec::new(),
-            snap_writer: None,
+            trace: None,
             snap_each: 0,
             snap_seq: 0,
-            snap_count: 0,
+            prints: Vec::new(),
+            trace_error: None,
         }
     }
 
     // Enable IR-3 snapshots: one JSON record per line, every `each`
     // instruction dispatches. The caller owns opening the file.
     pub fn set_snapshots(&mut self, writer: BufWriter<File>, each: u64) {
-        self.snap_writer = Some(writer);
+        self.trace = Some(TraceSink::Record(writer));
         self.snap_each = each.max(1);
     }
 
-    // Snapshots must be flushed before main() calls process::exit(),
-    // which skips destructors; run_program does this on every exit
-    // path (Ok and Err), so partial snapshots survive budget errors.
-    fn flush_snapshots(&mut self) {
-        if let Some(w) = self.snap_writer.as_mut() {
-            let _ = w.flush();
+    pub fn set_replay(&mut self, text: String, each: u64, ticks: u64) {
+        self.trace = Some(TraceSink::Replay { lines: Cursor::new(text).lines(), ticks });
+        self.snap_each = each.max(1);
+    }
+
+    pub fn trace_error(&self) -> Option<&str> {
+        self.trace_error.as_deref()
+    }
+
+    fn emit(&mut self, sample: Sample<'_>) -> Result<(), String> {
+        let last = matches!(sample, Sample::End(_));
+        let line = self.snapshot_line(sample);
+        match &mut self.trace {
+            Some(TraceSink::Record(w)) => {
+                writeln!(w, "{}", line).map_err(|e| format!("snapshot write failed: {}", e))?;
+                if last {
+                    w.flush().map_err(|e| format!("snapshot flush failed: {}", e))?;
+                }
+            }
+            Some(TraceSink::Replay { lines, .. }) => {
+                match lines.next() {
+                    Some(Ok(expected)) if expected == line => {}
+                    _ => return Err(format!("trace mismatch on line {}", self.snap_seq + 1)),
+                }
+                if last && lines.next().is_some() {
+                    return Err("extra trace records after end".into());
+                }
+            }
+            None => unreachable!(),
         }
+        self.snap_seq += 1;
+        Ok(())
     }
 
     pub fn run_program(&mut self, stmts: &[Stmt]) -> Result<(), RuntimeError> {
@@ -619,9 +651,13 @@ impl Vm {
         self.fn_table = c.fn_table;
         let code = Rc::new(FnCode { instructions: c.out });
         let out = self.execute(&code);
-        self.flush_snapshots();
-        out?;
-        Ok(())
+        if self.trace.is_some() && self.trace_error.is_none() {
+            self.trace_error = self.emit(Sample::End(out.as_ref().err())).err();
+        }
+        if let Some(e) = &self.trace_error {
+            return Err(RuntimeError::new(e.clone(), 0));
+        }
+        out.map(|_| ())
     }
 
     // -----------------------------------------------------------------------
@@ -697,13 +733,19 @@ impl Vm {
     // restore() truncates frames/stack/try_stack/call_stack to the mark.
     // loop_stack is deliberately NOT restored here: Break has already
     // popped its context, and Continue must keep the context alive (the
-    // ForStep needs items/idx). Errors unwind loop contexts too, because
-    // the try handler restores to its own mark.
+    // ForStep needs items/idx). Calls and errors use unwind() below.
     fn restore(&mut self, m: &Mark) {
         self.frames.truncate(m.frames_len);
         self.stack.truncate(m.stack_len);
         self.try_stack.truncate(m.try_stack_len);
         self.call_stack.truncate(m.call_stack_len);
+    }
+
+    // Exiting a function or entering a fallback also discards loops
+    // created inside the abandoned region. A caller's loops survive.
+    fn unwind(&mut self, m: &Mark) {
+        self.restore(m);
+        self.loop_stack.truncate(m.loop_stack_len);
     }
 
     // -----------------------------------------------------------------------
@@ -738,12 +780,13 @@ impl Vm {
         // The call frame sits on top of the closure's captured frames,
         // shared by Rc, so closures mutate their defining environment by
         // reference like the host.
+        // Capture the caller's lexical depth before switching to the callee.
+        let mark = self.mark();
         let saved = mem::replace(&mut self.frames, f.captured.clone());
         self.frames.push(Rc::new(RefCell::new(Vec::new())));
         for (p, a) in f.params.iter().zip(args.into_iter()) {
             self.define(p, a);
         }
-        let mark = self.mark();
         self.call_stack.push(CallFrame {
             fn_name: f.name.clone(),
             loop_base: self.loop_stack.len(),
@@ -755,7 +798,7 @@ impl Vm {
         // restore the caller's frames, unwind all stacks to the mark.
         if let Some(cf) = self.call_stack.pop() {
             self.frames = cf.saved;
-            self.restore(&cf.mark);
+            self.unwind(&cf.mark);
         }
         out
     }
@@ -768,15 +811,29 @@ impl Vm {
     // dependencies). Records are deterministic - two runs of the same
     // program and flags produce byte-identical files, which is the
     // replay/evidence contract in docs/native-spec.md.
-    fn snapshot_line(&self, pc: usize, instr: &Instr) -> String {
+    fn snapshot_line(&self, sample: Sample<'_>) -> String {
         let mut s = String::new();
-        s.push('{');
-        s.push_str("\"seq\":");
-        s.push_str(&self.snap_seq.to_string());
-        s.push_str(",\"pc\":");
-        s.push_str(&pc.to_string());
-        s.push_str(",\"instr\":");
-        json_escape(instr_name(instr), &mut s);
+        match sample {
+            Sample::Dispatch(pc, instr) => {
+                s.push_str(&format!("{{\"seq\":{},\"pc\":{},\"instr\":", self.snap_seq, pc));
+                json_escape(instr_name(instr), &mut s);
+            }
+            Sample::End(error) => {
+                s.push_str(&format!("{{\"end\":2,\"each\":{},\"error\":", self.snap_each));
+                match error {
+                    Some(e) => json_escape(&e.to_string(), &mut s),
+                    None => s.push_str("null"),
+                }
+                s.push_str(",\"prints\":[");
+                for (i, text) in self.prints.iter().enumerate() {
+                    if i > 0 {
+                        s.push(',');
+                    }
+                    json_escape(text, &mut s);
+                }
+                s.push(']');
+            }
+        }
         s.push_str(",\"ticks\":");
         s.push_str(&self.ticks.to_string());
         s.push_str(",\"budget\":");
@@ -848,14 +905,8 @@ impl Vm {
             if pc >= code.instructions.len() {
                 return Ok(Value::Null);
             }
-            // Ticks count every dispatch, budgeted or not: the snapshot
-            // evidence uses them to place records on the dispatch timeline
-            // (bruh verify), so they must advance even without a budget.
-            self.ticks += 1;
-            // Budget: a mandatory per-instruction dispatcher check, strictly
-            // stronger than the spec's reserved tick instruction (no
-            // instruction can escape budget accounting). Native-only; the
-            // host has no budget (documented divergence).
+            // Count dispatched instructions only. Exactly N are eligible
+            // under a budget of N, including zero for a zero budget.
             if let Some(b) = self.budget {
                 if self.ticks >= b {
                     let line = instr_line(&code.instructions[pc]);
@@ -865,18 +916,19 @@ impl Vm {
                     ));
                 }
             }
-            // IR-3 snapshot hook: record state before every Nth
-            // dispatch, after the budget check (so the budget error is
-            // never skipped). Snapshots are deterministic - no clock,
-            // no entropy - which is what makes replay/evidence work.
-            if self.snap_each > 0 {
-                self.snap_count += 1;
-                if self.snap_count % self.snap_each == 0 {
-                    let line = self.snapshot_line(pc, &code.instructions[pc]);
-                    self.snap_seq += 1;
-                    if let Some(w) = self.snap_writer.as_mut() {
-                        let _ = writeln!(w, "{}", line);
-                    }
+            if let Some(TraceSink::Replay { ticks, .. }) = &self.trace {
+                if self.ticks >= *ticks {
+                    self.trace_error = Some("replay exceeded recorded dispatch count".into());
+                }
+            }
+            if let Some(e) = &self.trace_error {
+                return Err(RuntimeError::new(e.clone(), 0));
+            }
+            self.ticks += 1;
+            if self.snap_each > 0 && self.ticks % self.snap_each == 0 {
+                if let Err(e) = self.emit(Sample::Dispatch(pc, &code.instructions[pc])) {
+                    self.trace_error = Some(e.clone());
+                    return Err(RuntimeError::new(e, 0));
                 }
             }
             let instr = code.instructions[pc].clone();
@@ -900,7 +952,7 @@ impl Vm {
                                 return Err(e);
                             }
                             let ctx = self.try_stack.pop().unwrap();
-                            self.restore(&ctx.mark);
+                            self.unwind(&ctx.mark);
                             self.define("err", Value::Str(e.to_string()));
                             pc = ctx.handler_pc;
                         }
@@ -964,11 +1016,7 @@ impl Vm {
                     vals.push(self.stack.pop().unwrap_or(Value::Null));
                 }
                 vals.reverse();
-                let mut pairs = Vec::with_capacity(n);
-                for (k, v) in keys.into_iter().zip(vals.into_iter()) {
-                    pairs.push((k, v));
-                }
-                self.stack.push(Value::Map(pairs));
+                self.stack.push(crate::map_literal(keys.into_iter().zip(vals)));
             }
             Instr::IndexGet(ln) => {
                 let idx = self.stack.pop().unwrap_or(Value::Null);
@@ -984,13 +1032,7 @@ impl Vm {
                 let mut obj = self.lookup(&name).ok_or_else(|| {
                     RuntimeError::new(format!("undefined variable '{}'", name), ln)
                 })?;
-                for i in &idxs[..idxs.len().saturating_sub(1)] {
-                    obj = read_index(&obj, i).map_err(|m| RuntimeError::new(m, ln))?;
-                }
-                if let Some(last) = idxs.last() {
-                    write_index(&mut obj, last, value)
-                        .map_err(|m| RuntimeError::new(m, ln))?;
-                }
+                write_path(&mut obj, &idxs, value).map_err(|m| RuntimeError::new(m, ln))?;
                 self.set(&name, obj, ln)?;
             }
             Instr::Call(name, nargs, ln) => {
@@ -999,7 +1041,14 @@ impl Vm {
                     vals.push(self.stack.pop().unwrap_or(Value::Null));
                 }
                 vals.reverse();
-                let result = if is_builtin_name(&name) {
+                let result = if name == "print" && self.trace.is_some() {
+                    let text = crate::print_text(&vals, ln)?;
+                    if matches!(self.trace, Some(TraceSink::Record(_))) {
+                        println!("{}", text);
+                    }
+                    self.prints.push(text);
+                    Value::Null
+                } else if is_builtin_name(&name) {
                     // One builtin implementation shared with the AST engine;
                     // invoke runs user functions through the VM's own
                     // run_function, so map/filter/reduce work over closures
@@ -1192,5 +1241,22 @@ impl Vm {
             }
         }
         Ok(StepOut::Next)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trace_write_and_flush_errors_fail_the_run() {
+        // Opening our own manifest read-only makes both failures
+        // reproducible across platforms without special devices.
+        for (capacity, action) in [(1, "write"), (4096, "flush")] {
+            let file = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+            let mut vm = Vm::new(None);
+            vm.set_snapshots(BufWriter::with_capacity(capacity, file), 1);
+            let err = vm.run_program(&[]).unwrap_err();
+            assert!(err.to_string().contains(&format!("snapshot {} failed", action)));
+        }
     }
 }

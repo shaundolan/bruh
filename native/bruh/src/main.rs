@@ -2249,13 +2249,15 @@ fn call_builtin(
             let all_strings = !items.is_empty() && items.iter().all(|x| matches!(x, Value::Str(_)));
             if all_numbers {
                 // Stable numeric sort across int/float, like Python's
-                // sorted() on a homogeneous numeric list.
+                // sorted() on a homogeneous numeric list. NaN has no
+                // ordering: treat NaN comparisons as Equal (stable sort
+                // keeps the list intact) instead of panicking the way
+                // unwrap() on partial_cmp would - peer review fix 9.
                 let mut sorted = items;
                 sorted.sort_by(|a, b| {
-                    as_number(a)
-                        .unwrap()
-                        .partial_cmp(&as_number(b).unwrap())
-                        .unwrap()
+                    let x = as_number(a).unwrap_or(0.0);
+                    let y = as_number(b).unwrap_or(0.0);
+                    x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal)
                 });
                 Ok(Value::List(sorted))
             } else if all_strings {

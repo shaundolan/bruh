@@ -1,0 +1,305 @@
+# bruh_std.bru - the queue-19 slice-1 standard library.
+#
+# Contract: docs/stdlib-spec.md. Tier 1 of the layering:
+#   - every name is prefixed std_ (clause SL-1),
+#   - pure: no printing, no effects, no input mutation (clause SL-2),
+#   - built only on the 13 frozen tier-0 builtins
+#     (len, str, num, error, keys, sort, ...),
+#   - delivered as a prelude by concatenation (clause SL-3), because
+#     the native runtime has no `use` statement yet.
+#
+# The single try/fallback in this file is std_sum's domain guard:
+# its fallback immediately raises the pinned classified error, so
+# nothing is silently swallowed (see spec clause SL-2b).
+#
+# Style is deliberately conservative (while loops, index iteration,
+# list + list concatenation) so a future compile0-subset stdlib
+# (queue 21) starts from code that is already close to the subset.
+
+# ---------------------------------------------------------------- lists
+
+# std_reverse(xs): a new list, reversed; the input is unchanged.
+fn std_reverse(xs) {
+    let out = []
+    let i = 0
+    while i < len(xs) {
+        out = [xs[i]] + out
+        i = i + 1
+    }
+    return out
+}
+
+# std_contains(xs, x): bool, structural equality (EX-5).
+fn std_contains(xs, x) {
+    let i = 0
+    while i < len(xs) {
+        if xs[i] == x {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+# std_find(xs, x): index of the first match, or -1 when absent.
+# The sentinel is part of the contract, not an error.
+fn std_find(xs, x) {
+    let i = 0
+    while i < len(xs) {
+        if xs[i] == x {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+# std_slice(xs, start, stop): half-open [start, stop). Negative
+# values count from the end (len + idx); after adjustment the range
+# must satisfy 0 <= start <= stop <= len(xs), else bad range.
+fn std_slice(xs, start, stop) {
+    let n = len(xs)
+    let s = start
+    let e = stop
+    if s < 0 {
+        s = s + n
+    }
+    if e < 0 {
+        e = e + n
+    }
+    if s < 0 or e > n or e < s {
+        error("std_slice: bad range")
+    }
+    let out = []
+    let i = s
+    while i < e {
+        out = out + [xs[i]]
+        i = i + 1
+    }
+    return out
+}
+
+# std_sum(xs): the numeric sum; the empty list is 0. A non-number
+# element raises the pinned error. The fallback re-raises
+# immediately: the engine's arithmetic error is converted, never
+# silenced (spec clause SL-2b).
+fn std_sum(xs) {
+    let total = 0
+    let i = 0
+    while i < len(xs) {
+        let x = xs[i]
+        try {
+            total = total + x
+        } fallback {
+            error("std_sum: non-numeric element")
+        }
+        i = i + 1
+    }
+    return total
+}
+
+# std_max(xs) / std_min(xs): the largest / smallest element.
+# An empty list is a domain violation, not a sentinel.
+fn std_max(xs) {
+    if len(xs) == 0 {
+        error("std_max: empty list")
+    }
+    let best = xs[0]
+    let i = 1
+    while i < len(xs) {
+        if xs[i] > best {
+            best = xs[i]
+        }
+        i = i + 1
+    }
+    return best
+}
+
+fn std_min(xs) {
+    if len(xs) == 0 {
+        error("std_min: empty list")
+    }
+    let best = xs[0]
+    let i = 1
+    while i < len(xs) {
+        if xs[i] < best {
+            best = xs[i]
+        }
+        i = i + 1
+    }
+    return best
+}
+
+# std_join(xs, sep): every element rendered with str(), joined by
+# sep. The leading "" + sep validates that sep concatenates like a
+# string (a non-string sep raises the engine's classified error).
+fn std_join(xs, sep) {
+    let s = "" + sep
+    let out = ""
+    let i = 0
+    while i < len(xs) {
+        if i > 0 {
+            out = out + s
+        }
+        out = out + str(xs[i])
+        i = i + 1
+    }
+    return out
+}
+
+# ---------------------------------------------------------------- strings
+
+# std_split(s, sep): split on a single-character separator. The
+# result has one more part than occurrences, so "" splits to [""].
+fn std_split(s, sep) {
+    if len(sep) != 1 {
+        error("std_split: sep must be one character")
+    }
+    let out = []
+    let cur = ""
+    let i = 0
+    while i < len(s) {
+        let c = s[i]
+        if c == sep {
+            out = out + [cur]
+            cur = ""
+        } else {
+            cur = cur + c
+        }
+        i = i + 1
+    }
+    out = out + [cur]
+    return out
+}
+
+# std_trim(s): s without leading or trailing space, tab, newline,
+# or carriage return.
+fn std_trim(s) {
+    let n = len(s)
+    let a = 0
+    let moving = true
+    while moving {
+        if a >= n {
+            moving = false
+        } else {
+            let c = s[a]
+            if c == " " or c == "\t" or c == "\n" or c == "\r" {
+                a = a + 1
+            } else {
+                moving = false
+            }
+        }
+    }
+    let b = n
+    moving = true
+    while moving {
+        if b <= a {
+            moving = false
+        } else {
+            let c = s[b - 1]
+            if c == " " or c == "\t" or c == "\n" or c == "\r" {
+                b = b - 1
+            } else {
+                moving = false
+            }
+        }
+    }
+    let out = ""
+    let i = a
+    while i < b {
+        out = out + s[i]
+        i = i + 1
+    }
+    return out
+}
+
+# std_replace(s, old, new): all non-overlapping occurrences of old
+# replaced left to right. An empty pattern is a domain violation.
+fn std_replace(s, old, new) {
+    if old == "" {
+        error("std_replace: empty pattern")
+    }
+    let n = len(s)
+    let m = len(old)
+    let out = ""
+    let i = 0
+    while i < n {
+        let hit = false
+        if i + m <= n {
+            let j = 0
+            let same = true
+            while j < m {
+                if s[i + j] != old[j] {
+                    same = false
+                }
+                j = j + 1
+            }
+            if same {
+                hit = true
+            }
+        }
+        if hit {
+            out = out + new
+            i = i + m
+        } else {
+            out = out + s[i]
+            i = i + 1
+        }
+    }
+    return out
+}
+
+# std_starts_with(s, prefix) / std_ends_with(s, suffix): an empty
+# prefix or suffix is true.
+fn std_starts_with(s, prefix) {
+    let m = len(prefix)
+    if m > len(s) {
+        return false
+    }
+    let i = 0
+    while i < m {
+        if s[i] != prefix[i] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn std_ends_with(s, suffix) {
+    let m = len(suffix)
+    let n = len(s)
+    if m > n {
+        return false
+    }
+    let i = 0
+    while i < m {
+        if s[n - m + i] != suffix[i] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+# ------------------------------------------------------------------ maps
+
+# std_has(m, k): bool; string keys only, per tier-0 map semantics.
+fn std_has(m, k) {
+    let ks = keys(m)
+    let i = 0
+    while i < len(ks) {
+        if ks[i] == k {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+# std_keys_sorted(m): the map's keys as a sorted list - the
+# explicitly deterministic order (EX-6), independent of insertion
+# order.
+fn std_keys_sorted(m) {
+    return sort(keys(m))
+}

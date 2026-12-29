@@ -47,6 +47,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `stdlib/bruh_std.bru`: queue 19 slice-1 implementation - 15
+  pure stdlib functions (`std_reverse`, `std_contains`,
+  `std_find`, `std_slice`, `std_sum`, `std_max`, `std_min`,
+  `std_join`, `std_split`, `std_trim`, `std_replace`,
+  `std_starts_with`, `std_ends_with`, `std_has`,
+  `std_keys_sorted`) written on the 13 frozen builtins and
+  delivered as prelude concatenation. Golden tests
+  (`native/test_stdlib.py`, 18 tests) pin every documented
+  result and every exact error message against the native
+  runtime. `std_sum` uses a domain-guard `try`/`fallback` that
+  re-raises `std_sum: non-numeric element` (no type-test
+  primitive exists); spec clause SL-2b amended to permit
+  exactly that pattern. No new builtins, so the host/native
+  feature parity pins are unchanged by construction.
 - `docs/stdlib-spec.md`: queue 19 spec, slice 1 - a pure, capability-free standard-library tier above the 13 frozen core builtins (SL-1 naming, SL-2 purity), 15 std_ functions for lists/strings/maps with exact error-message contracts, and prelude delivery while native `use` remains an open gap. Every semantic claim probed against the native runtime before writing. Spec-first; implementation is the next increment.
 - `bruh compile <program.bru> [--output PATH]`: the native executable now embeds the self-hosted toolchain (bruh0 + compile0 via include_str!) and compiles a bruh source file to IR without running it. IR goes to stdout or --output; compile errors exit 1 with stderr text; usage and file errors exit 2; CRLF input is normalized. New suite native/test_cli_compile.py (7 tests), including byte-for-byte agreement with the agent protocol's bru_compile. Queue 18 endgame; preview of queue 21.
 - Native stage-two compiler self-hosting (queue 18, increment 3):

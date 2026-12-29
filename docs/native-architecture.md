@@ -371,6 +371,37 @@ normalization, and the usage-error paths. The full battery stays
 green: 32/32 differential, 13 IR, 19 agent, 5 stage-two, 9 compile0,
 7 CLI-compile, plus the Python suites (309 + 21).
 
+### Native stdlib (queue 19, slice 1): fifteen pure functions above the frozen core
+
+The native runtime ships a standard library at `stdlib/bruh_std.bru`:
+15 pure functions (`std_reverse`, `std_contains`, `std_find`,
+`std_slice`, `std_sum`, `std_max`, `std_min`, `std_join`, `std_split`,
+`std_trim`, `std_replace`, `std_starts_with`, `std_ends_with`,
+`std_has`, `std_keys_sorted`) written in conservative bruh on top of
+the 13 frozen builtins - no new builtins, no capabilities, no I/O.
+The contract lives in `docs/stdlib-spec.md`; the golden tests
+(`native/test_stdlib.py`) pin every documented result and every exact
+error message against the native runtime, batched through one agent
+process.
+
+Two implementation facts worth recording:
+
+- Delivery is prelude concatenation (stdlib source ahead of program
+  source), the same pattern the `compile` subcommand uses for its
+  embedded toolchain. Native `use` does not exist yet, and the
+  spec forbids leaning on it (clause SL-3).
+- The language has no type-test primitive (`describe()` takes no
+  arguments, `num()` coerces strings), so `std_sum` cannot ask "is
+  this a number?" directly. It guards the addition with a
+  `try`/`fallback` whose fallback immediately re-raises the pinned
+  `std_sum: non-numeric element` - a domain guard, not silent
+  swallowing. The spec (clause SL-2b) permits exactly this pattern
+  and nothing else; `std_sum` is its sole instance today.
+
+Because the stdlib adds zero builtins, the host/native feature
+differential (pinned by `native/test_agent.py`) is unchanged by
+construction: both engines still expose the same 13 names.
+
 ### What the failure tells the native design
 
 The root cause is untyped structural dispatch: values carry no type

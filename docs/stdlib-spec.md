@@ -1,8 +1,9 @@
 # Queue 19 spec | Native standard library, slice 1
 
-Status: spec-first. This document is the contract; the implementation
-follows it, and every semantic claim below was probed against the
-native runtime before it was written (section 2). Slice 1 is the pure,
+Status: implemented for slice 1. This document is the contract; the
+implementation (`stdlib/bruh_std.bru`) follows it, and every semantic
+claim below was probed against the native runtime before it was
+written (section 2). Slice 1 is the pure,
 capability-free tier. Effects come later, behind AU-1.
 
 ## 1. The layering contract
@@ -69,8 +70,12 @@ Recorded as evidence, because they shaped the design:
 - **SL-2a**: stdlib functions return values. They never print and take
   no other effect.
 - **SL-2b**: failures are classified errors that propagate to the
-  caller. The stdlib catches nothing it did not raise - no hidden
-  `try`.
+  caller. The stdlib silences nothing: a `try`/`fallback` is allowed
+  only as a domain guard whose fallback immediately raises a
+  classified error of its own. `std_sum` is the sole instance - it
+  uses arithmetic type errors as its type test (no type-test
+  primitive exists) and re-raises `std_sum: non-numeric element`
+  from the fallback.
 - **SL-2c**: documented domain violations raise the exact error
   messages given in section 5. No coercion beyond what is stated.
 - **SL-2d**: no function mutates its input; every result is a fresh
@@ -112,6 +117,11 @@ Recorded as evidence, because they shaped the design:
   semantics; for-in is list-only, so string functions loop by index.
 - Every error message above is part of the contract: tests pin the
   exact text, and any change to a message is a spec change.
+- `std_sum` guards its addition with a domain-guard `try`/`fallback`
+  (SL-2b): non-numeric elements raise the engine's arithmetic type
+  error inside the `try`, and the fallback immediately re-raises the
+  pinned `std_sum: non-numeric element`. Numbers of any kind pass
+  through untouched; nothing is silently swallowed.
 
 ## 6. Delivery (clause SL-3)
 

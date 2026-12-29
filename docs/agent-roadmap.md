@@ -504,7 +504,7 @@ Increments 1-4 support inspection, comparison, native agent-state
 tracking and the native agent protocol loop. The differential
 harness covers 32 fixtures.
 Run `python native/test_ir.py` for control flow, budgets and evidence
-regressions and `python native/test_agent.py` for the 18
+regressions and `python native/test_agent.py` for the 19
 host-vs-native agent-protocol differential tests.
 
 ## How to decide whether bruh is earning its place

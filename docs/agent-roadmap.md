@@ -454,8 +454,14 @@ in dependency order.
   over evidence produced by runs that hit a budget error or trap;
   malformed records are reported with the offending line number.
   The `inspect` verb is now real over the queue-15 evidence format.
-- [ ] Increment 2: `bruh replay` - re-execute a program from a
-  snapshot and verify dispatches against the recorded evidence.
+- [x] Increment 2: `bruh verify <program.bru> <snapshots.jsonl>` -
+  replays the program with cadence-1 snapshots and checks every
+  recorded dispatch (pc, instruction, ticks) against the live run;
+  cadence and budget are taken from the evidence, and a replay
+  that ends in an error is a note rather than a failure when the
+  evidence ends there (budget traps and traps legitimately
+  truncate the trace). This is the seed of `replay`: evidence now
+  round-trips through a native re-execution.
 - [ ] Parse `agent`/`goal`/`intent`/`capability` statements natively
   so the snapshot `grants` field, `describe()` capability list and
   `audit()` carry real state instead of staying empty.
@@ -465,9 +471,10 @@ in dependency order.
 core with no Python in the chain, capability enforcement is
 VM-side, and execution evidence round-trips through replay.
 
-**Status**: in progress - increment 1 complete (`inspect` shipped
-over IR-3 JSONL; run mode and the 24-fixture differential harness
-unaffected).
+**Status**: in progress - increments 1-2 complete (`inspect`
+reads IR-3 JSONL; `verify` replays a program natively and checks
+recorded dispatches against the live run; run mode and the
+24-fixture differential harness unaffected).
 
 ## How to decide whether bruh is earning its place
 

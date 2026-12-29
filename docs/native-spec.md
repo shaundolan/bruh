@@ -205,7 +205,11 @@ deterministic summaries: the last record by default, `--seq N` for
 a specific record, `--all` for a per-dispatch trace. It never
 executes bruh code, so evidence from budget-trapped or trapped runs
 remains inspectable; this is the reader side of the VR-3 contract
-and the precursor to `replay` (queue 17).
+and the precursor to `replay` (queue 17). `bruh verify
+<program.bru> <snapshots.jsonl>` closes the loop: it replays the
+program with cadence-1 snapshots and checks every recorded dispatch
+against the live run; cadence and budget come from the evidence
+itself.
 
 ## 4. Authority boundary clauses
 

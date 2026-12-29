@@ -39,6 +39,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Native `bruh verify` subcommand (queue 17, increment 2): replays a
+  program with cadence-1 snapshots and checks every IR-3 evidence
+  record (pc, instruction, ticks) against the live dispatch timeline;
+  cadence and budget are inferred from the evidence, a replay error at
+  the evidence boundary is a note rather than a failure, and the tick
+  counter now advances on every dispatch so un-budgeted evidence can
+  be placed on the timeline.
 - Native `bruh inspect` subcommand (queue 17, increment 1): reads
   IR-3 snapshot JSONL files written by the VM tier and renders
   deterministic machine-state evidence - the last record by default,

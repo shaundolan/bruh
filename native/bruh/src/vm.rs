@@ -848,12 +848,15 @@ impl Vm {
             if pc >= code.instructions.len() {
                 return Ok(Value::Null);
             }
+            // Ticks count every dispatch, budgeted or not: the snapshot
+            // evidence uses them to place records on the dispatch timeline
+            // (bruh verify), so they must advance even without a budget.
+            self.ticks += 1;
             // Budget: a mandatory per-instruction dispatcher check, strictly
             // stronger than the spec's reserved tick instruction (no
             // instruction can escape budget accounting). Native-only; the
             // host has no budget (documented divergence).
             if let Some(b) = self.budget {
-                self.ticks += 1;
                 if self.ticks >= b {
                     let line = instr_line(&code.instructions[pc]);
                     return Err(RuntimeError::new(

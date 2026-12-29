@@ -2552,6 +2552,172 @@ fn run_inspect(args: &[String]) -> ! {
     exit(0);
 }
 
+// bruh verify <program.bru> <snapshots.jsonl>
+//
+// Replays the program with cadence-1 snapshots (every dispatch recorded
+// to a temp file) and checks each evidence record against the live
+// dispatch it claims: seq, pc, instruction and tick must all agree. The
+// snapshot cadence and budget are taken from the evidence itself - the
+// budget matters because a budgeted run stops at the same dispatch in
+// both runs. A replay that ends in a runtime error is not a failure by
+// itself: if the evidence also ends there, the runs agree. Any mismatch
+// or any dispatch beyond the recorded evidence is a verification
+// failure. This is the reader-side counterpart of `inspect` and the
+// seed of replay (queue 17).
+fn run_verify(args: &[String]) -> ! {
+    let usage = "usage: bruh verify <program.bru> <snapshots.jsonl>";
+    let mut positional: Vec<String> = Vec::new();
+    for a in args {
+        if a.starts_with("--") {
+            eprintln!("Error: unknown flag {}", a);
+            eprintln!("{}", usage);
+            exit(2);
+        }
+        positional.push(a.clone());
+    }
+    if positional.len() != 2 {
+        eprintln!("{}", usage);
+        exit(2);
+    }
+    let prog_path = &positional[0];
+    let evid_path = &positional[1];
+    let text = match fs::read_to_string(evid_path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("Error: cannot read {}: {}", evid_path, e);
+            exit(2);
+        }
+    };
+    let mut evidence: Vec<SnapshotRecord> = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match parse_record(line, n + 1) {
+            Ok(rec) => evidence.push(rec),
+            Err(e) => {
+                eprintln!("Error: snapshot line {}: {}", n + 1, e);
+                exit(1);
+            }
+        }
+    }
+    if evidence.is_empty() {
+        eprintln!("Error: {} contains no snapshot records", evid_path);
+        exit(1);
+    }
+    // The evidence must sit on a constant cadence: record with seq s was
+    // taken at dispatch (s+1)*cadence, and ticks now count every
+    // dispatch, so ticks must equal the dispatch number.
+    let first = &evidence[0];
+    if first.ticks <= 0 {
+        eprintln!("Error: first record has ticks {}; cannot place it on the dispatch timeline", first.ticks);
+        exit(1);
+    }
+    let cadence = first.ticks;
+    let budget = first.budget;
+    for (n, r) in evidence.iter().enumerate() {
+        if r.budget != budget {
+            eprintln!("Error: record {} carries a different budget than record {}", r.seq, first.seq);
+            exit(1);
+        }
+        if n > 0 && r.seq != evidence[n - 1].seq + 1 {
+            eprintln!("Error: record {} does not follow seq {} contiguously", r.seq, evidence[n - 1].seq);
+            exit(1);
+        }
+        if r.ticks != (r.seq + 1) * cadence {
+            eprintln!("Error: record {} sits at ticks {} but the cadence grid puts it at {}", r.seq, r.ticks, (r.seq + 1) * cadence);
+            exit(1);
+        }
+    }
+    // Replay the program with every dispatch recorded.
+    let src = match fs::read_to_string(prog_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Error: cannot read {}: {}", prog_path, e);
+            exit(2);
+        }
+    };
+    let toks = match tokenize(&src) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            exit(1);
+        }
+    };
+    let stmts = match Parser::new(toks).parse_program() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            exit(1);
+        }
+    };
+    let tmp = env::temp_dir().join(format!("bruh-verify-{}.jsonl", ::std::process::id()));
+    let file = match fs::File::create(&tmp) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("Error: cannot write {}: {}", tmp.display(), e);
+            exit(2);
+        }
+    };
+    let mut vm = vm::Vm::new(budget.map(|b| b as u64));
+    vm.set_snapshots(BufWriter::new(file), 1);
+    let run_result = vm.run_program(&stmts);
+    // run_program flushes snapshots on every exit path, including error
+    // exits, so the replay trace is complete before we read it.
+    let live = match fs::read_to_string(&tmp) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("Error: cannot read replay trace {}: {}", tmp.display(), e);
+            exit(2);
+        }
+    };
+    let _ = fs::remove_file(&tmp);
+    if let Err(err) = &run_result {
+        eprintln!("note: replay ended with an error: {}", err);
+    }
+    let live_lines: Vec<&str> = live.lines().filter(|l| !l.trim().is_empty()).collect();
+    for r in &evidence {
+        let idx = r.ticks as usize - 1;
+        if idx >= live_lines.len() {
+            eprintln!("Error: record {} references dispatch {} but the replay produced {} dispatches", r.seq, r.ticks, live_lines.len());
+            exit(1);
+        }
+        let lr = match parse_record(live_lines[idx], idx + 1) {
+            Ok(r2) => r2,
+            Err(e) => {
+                eprintln!("Error: replay line {}: {}", idx + 1, e);
+                exit(1);
+            }
+        };
+        // The replay records every dispatch, so its seq counts dispatches:
+        // lr.seq must equal ticks - 1. The evidence's own seq was already
+        // checked for contiguity and cadence placement, so here we compare
+        // pc/instr/ticks and tie the replay seq back to the evidence tick.
+        if lr.pc != r.pc || lr.instr != r.instr || lr.ticks != r.ticks || lr.seq as i64 != r.ticks - 1 {
+            eprintln!(
+                "Error: record {} (dispatch {}): evidence says pc {} instr {} ticks {}; replay gives pc {} instr {} ticks {}",
+                r.seq, r.ticks, r.pc, r.instr, r.ticks, lr.pc, lr.instr, lr.ticks
+            );
+            exit(1);
+        }
+    }
+    // Grid-aware tail check: evidence legitimately stops at the last cadence
+    // point before the run ends, so extra live dispatches are fine as long as
+    // the replay never reached the next grid point (where a record would have
+    // been due). If it did, the evidence was truncated and the check fails.
+    let last_covered = evidence.last().unwrap().ticks;
+    let next_due = last_covered + cadence;
+    if live_lines.len() as i64 >= next_due {
+        eprintln!(
+            "Error: replay produced {} dispatches but the evidence stops at {} (the next record was due at {})",
+            live_lines.len(), last_covered, next_due
+        );
+        exit(1);
+    }
+    println!("verified {} snapshot records covering {} dispatches", evidence.len(), live_lines.len());
+    exit(0);
+}
+
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
@@ -2573,6 +2739,12 @@ fn main() {
     // snapshot files written by the VM tier; it never executes bruh code.
     if raw.first().map(|s| s == "inspect").unwrap_or(false) {
         run_inspect(&raw[1..]);
+    }
+    // 'bruh verify <program.bru> <snapshots.jsonl>' replays a program with
+    // cadence-1 snapshots and checks every recorded dispatch (seq/pc/instr/
+    // ticks) against the live run; cadence and budget come from the evidence.
+    if raw.first().map(|s| s == "verify").unwrap_or(false) {
+        run_verify(&raw[1..]);
     }
     let mut i = 0;
     while i < raw.len() {

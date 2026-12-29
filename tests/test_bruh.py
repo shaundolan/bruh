@@ -1292,6 +1292,34 @@ class TestModules(unittest.TestCase):
         with self.assertRaises(BruhError) as cm:
             interp.run_source('use "no_such_file.bru"')
         self.assertIn("cannot load", str(cm.exception))
+    def test_use_rejects_non_bru_extension(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            secret = os.path.join(tmp, "secret.txt")
+            with open(secret, "w") as f:
+                f.write("SECRET_TOKEN = \"hunter2\"\n")
+            interp = Interpreter()
+            interp.base_dir = tmp
+            with self.assertRaises(BruhError) as cm:
+                interp.run_source('use "secret.txt"')
+            self.assertIn("not a .bru module", str(cm.exception))
+            self.assertNotIn("hunter2", str(cm.exception))
+            events = [e["event"] for e in interp.audit_log]
+            self.assertIn("module_rejected", events)
+
+    def test_use_success_emits_module_used_audit_event(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "lib.bru"), "w") as f:
+                f.write("let LIB = 1\n")
+            interp = Interpreter()
+            interp.base_dir = tmp
+            interp.run_source('use "lib.bru"')
+            events = [e["event"] for e in interp.audit_log]
+            self.assertIn("module_used", events)
+
 
 
 class TestExampleFile(unittest.TestCase):

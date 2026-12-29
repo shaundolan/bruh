@@ -401,12 +401,24 @@ class Interpreter:
 
     def exec_use(self, stmt):
         _, path, line = stmt
+        # use only loads Bruh modules. The extension is checked before
+        # any file is opened: this keeps use from becoming an arbitrary
+        # file read (token content could leak back through parse errors),
+        # and every accepted load is recorded in the audit log.
+        if not path.lower().endswith(".bru"):
+            self._audit("module_rejected", path, line)
+            raise BruhError(
+                f"use: {path!r} is not a .bru module; "
+                f"use only loads .bru files", line)
         full = path if os.path.isabs(path) else os.path.join(self.base_dir, path)
         try:
             with open(full, "r", encoding="utf-8") as handle:
                 source = handle.read()
         except OSError as exc:
             raise BruhError(f"use: cannot load {path!r}: {exc}", line) from exc
+        except UnicodeDecodeError as exc:
+            raise BruhError(f"use: {path!r} is not valid UTF-8", line) from exc
+        self._audit("module_used", path, line)
         program = parse(source)
         saved_dir = self.base_dir
         self.base_dir = os.path.dirname(os.path.abspath(full))

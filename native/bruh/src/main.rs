@@ -1601,6 +1601,17 @@ impl Engine {
         } else {
             self.base_dir.join(path)
         };
+        // use only loads Bruh modules; the extension is checked before
+        // any file is opened (host parity: interpreter.py exec_use).
+        if !path.to_ascii_lowercase().ends_with(".bru") {
+            return Err(RuntimeError::new(
+                format!(
+                    "use: '{}' is not a .bru module; use only loads .bru files",
+                    path
+                ),
+                ln,
+            ));
+        }
         let source = fs::read_to_string(&full).map_err(|e| {
             // Documented divergence: the host embeds Python's OSError
             // text ("[Errno 2] No such file or directory: ..."); the

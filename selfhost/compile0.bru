@@ -30,11 +30,15 @@
 #     this file therefore carries a c0_ prefix; only the public
 #     entry point bru_compile() is unprefixed.
 #
-# Compiled subset: integer/string/bool literals; + - * / %; unary -;
-# comparisons == != < <= > >=; len(); str(); print(); let; assignment;
-# if/else; while; fn with explicit return; calls. Function parameter
-# names are carried on the "lbl @<name> p1 p2 ..." line so irrun0
-# can bind call arguments to them.
+# Compiled subset: integer/string/bool literals; list literals and
+# flat indexing (l[i], lowered to mklst/index); + - * / %; unary -;
+# comparisons == != < <= > >=; and/or (lowered to jf/jmp, see
+# c0_parse_logic); len(); str(); print(); let; assignment; if/else;
+# while; fn with explicit return; calls; "#" comments (skipped by
+# the tokenizer). Function parameter names are carried on the
+# "lbl @<name> p1 p2 ..." line so irrun0 can bind call arguments to
+# them. With increment 3 the compiler covers enough of bruh to
+# compile its own source (self-compile).
 #
 # Entry point: fn bodies are emitted inline in source order, so a
 # program starting with an fn would put the fn body at ip=0 and
@@ -97,6 +101,8 @@ fn c0_op_at(src, i) {
   if c == "{" { return "{" }
   if c == "}" { return "}" }
   if c == "," { return "," }
+  if c == "[" { return "[" }
+  if c == "]" { return "]" }
   return ""
 }
 
@@ -111,6 +117,19 @@ fn c0_tokenize(src) {
       i = i + 1
     } else if c == "\n" {
       i = i + 1
+    } else if c == "#" {
+      # comment: skip to the newline (the newline itself ends the
+      # comment and is handled by the "\n" branch above)
+      let more = true
+      while more {
+        if i >= len(src) {
+          more = false
+        } else if src[i] == "\n" {
+          more = false
+        } else {
+          i = i + 1
+        }
+      }
     } else if c0_is_digit(c) {
       let v = 0
       let more = true
@@ -227,17 +246,60 @@ fn c0_ins_from(start, list) {
 }
 
 fn c0_expect_op(t, p, want) {
-  if c0_tval(t, p) == want { return [p + 1] }
+  # dispatch on token TYPE first: a string token whose value matches
+  # the wanted operator must never be mistaken for that operator
+  if c0_ttype(t, p) == "op"  and  c0_tval(t, p) == want { return [p + 1] }
   return ["err", "compile error: expected " + want + " at token " + str(p)]
 }
 
-fn c0_parse_expr(t, p) { return c0_parse_cmp(t, p) }
+fn c0_parse_expr(t, p) { return c0_parse_logic(t, p) }
+
+# and/or are lowered to jf/jmp, exploiting jf's peek semantics: jf
+# does NOT pop the value it tests. "a and b" leaves a on the stack
+# when a is "false" (jf jumps over b), else leaves b. "a or b" pops
+# a when a is "false" (jf -> pop -> b), else leaves a (jmp over both).
+# Labels are unique per operator token position plus a per-chain
+# occurrence index, so chains in the same function never collide.
+# Limitation: the result is the operand value itself, so a non-bool
+# operand (e.g. 0) is passed through, not coerced to false; irrun0's
+# jf only treats "false" as falsy, matching if-conditions from
+# comparisons.
+fn c0_parse_logic(t, p) {
+  let a = c0_parse_cmp(t, p)
+  if a[0] == "err" { return a }
+  let code = c0_ins_from(1, a)
+  let q = a[0]
+  let k = 0
+  let op = c0_tval(t, q)
+  while op == "and"  or  op == "or" {
+    let b = c0_parse_cmp(t, q + 1)
+    if b[0] == "err" { return b }
+    let la = "@al" + str(q) + "_" + str(k)
+    let lx = "@xl" + str(q) + "_" + str(k)
+    if op == "and" {
+      code = code + ["jf " + la] + c0_ins_from(1, b) + ["jmp " + lx, "lbl " + la, "lbl " + lx]
+    } else {
+      code = code + ["jf " + la, "jmp " + lx, "lbl " + la, "pop"] + c0_ins_from(1, b) + ["lbl " + lx]
+    }
+    q = b[0]
+    k = k + 1
+    op = c0_tval(t, q)
+  }
+  return [q] + code
+}
 
 fn c0_parse_cmp(t, p) {
   let a = c0_parse_add(t, p)
   if a[0] == "err" { return a }
+  let ty = c0_ttype(t, a[0])
   let op = c0_tval(t, a[0])
-  if op == "=="  or  op == "!="  or  op == "<"  or  op == "<="  or  op == ">"  or  op == ">=" {
+  let iscmp = false
+  if ty == "op" {
+    if op == "=="  or  op == "!="  or  op == "<"  or  op == "<="  or  op == ">"  or  op == ">=" {
+      iscmp = true
+    }
+  }
+  if iscmp {
     let b = c0_parse_add(t, a[0] + 1)
     if b[0] == "err" { return b }
     let code = "cmp"
@@ -293,12 +355,16 @@ fn c0_parse_mul(t, p) {
 }
 
 fn c0_parse_unary(t, p) {
-  if c0_tval(t, p) == "-" {
+  # only the operator token "-" is negation; a string token with the
+  # same value (as in a comparison against a dash character) is an
+  # operand, not an operator. This type check is what lets the
+  # compiler parse its own source, where such strings appear.
+  if c0_ttype(t, p) == "op"  and  c0_tval(t, p) == "-" {
     let a = c0_parse_unary(t, p + 1)
     if a[0] == "err" { return a }
     return [a[0]] + c0_ins_from(1, a) + ["neg"]
   }
-  return c0_parse_primary(t, p)
+  return c0_parse_postfix(t, p)
 }
 
 fn c0_parse_primary(t, p) {
@@ -312,6 +378,37 @@ fn c0_parse_primary(t, p) {
     let e = c0_expect_op(t, inner[0], ")")
     if e[0] == "err" { return e }
     return [e[0]] + c0_ins_from(1, inner)
+  }
+  if ty == "op"  and  v == "[" {
+    # list literal: elements are expressions separated by commas;
+    # each element's instructions are emitted, then "mklst n" pops n
+    # values into a list. "[]" emits just "mklst 0".
+    let items = []
+    let n = 0
+    let q = p + 1
+    # an empty list is only when the very next token is the "]"
+    # operator; a string "]" is an element, not the closer
+    let empty = false
+    if c0_ttype(t, q) == "op"  and  c0_tval(t, q) == "]" {
+      empty = true
+    }
+    if empty == false {
+      n = 1
+      let a = c0_parse_expr(t, q)
+      if a[0] == "err" { return a }
+      items = items + c0_ins_from(1, a)
+      q = a[0]
+      while c0_ttype(t, q) == "op"  and  c0_tval(t, q) == "," {
+        n = n + 1
+        let b = c0_parse_expr(t, q + 1)
+        if b[0] == "err" { return b }
+        items = items + c0_ins_from(1, b)
+        q = b[0]
+      }
+    }
+    let e = c0_expect_op(t, q, "]")
+    if e[0] == "err" { return e }
+    return [e[0]] + items + ["mklst " + str(n)]
   }
   if ty == "id" {
     if v == "true" { return [p + 1, "pushb true"] }
@@ -335,13 +432,19 @@ fn c0_parse_primary(t, p) {
       let args = []
       let q = p + 2
       let n = 0
-      if c0_tval(t, q) != ")" {
+      # an empty argument list is only when the very next token is the
+      # ")" operator; a string ")" is an argument, not the closer
+      let empty = false
+      if c0_ttype(t, q) == "op"  and  c0_tval(t, q) == ")" {
+        empty = true
+      }
+      if empty == false {
         n = 1
         let a = c0_parse_expr(t, q)
         if a[0] == "err" { return a }
         args = args + c0_ins_from(1, a)
         q = a[0]
-        while c0_tval(t, q) == "," {
+        while c0_ttype(t, q) == "op"  and  c0_tval(t, q) == "," {
           n = n + 1
           let b = c0_parse_expr(t, q + 1)
           if b[0] == "err" { return b }
@@ -356,6 +459,26 @@ fn c0_parse_primary(t, p) {
     return [p + 1, "load " + v]
   }
   return ["err", "compile error: unexpected token " + v + " at " + str(p)]
+}
+
+# Postfix indexing: after any primary, each "[" starts an index
+# expression that must close with "]", emitting "index" per level.
+# Chained levels (a[i][j]) compile naturally, but bruh0 cannot
+# execute nested indexing, so compiled programs keep lists flat.
+fn c0_parse_postfix(t, p) {
+  let a = c0_parse_primary(t, p)
+  if a[0] == "err" { return a }
+  let code = c0_ins_from(1, a)
+  let q = a[0]
+  while c0_tval(t, q) == "[" {
+    let idx = c0_parse_expr(t, q + 1)
+    if idx[0] == "err" { return idx }
+    let e = c0_expect_op(t, idx[0], "]")
+    if e[0] == "err" { return e }
+    code = code + c0_ins_from(1, idx) + ["index"]
+    q = e[0]
+  }
+  return [q] + code
 }
 
 fn c0_parse_stmt(t, p) {
@@ -394,6 +517,14 @@ fn c0_parse_stmt(t, p) {
     let lelse = ["lbl @e" + str(p)]
     let lend = ["lbl @x" + str(p)]
     if c0_ttype(t, thenb[0]) == "id"  and  c0_tval(t, thenb[0]) == "else" {
+      # else-if: the else branch is a full if statement parsed from
+      # its own "if" token; its labels are unique because its token
+      # position differs from the outer if's
+      if c0_ttype(t, thenb[0] + 1) == "id"  and  c0_tval(t, thenb[0] + 1) == "if" {
+        let eif = c0_parse_stmt(t, thenb[0] + 1)
+        if eif[0] == "err" { return eif }
+        return [eif[0]] + c0_ins_from(1, c) + jf + c0_ins_from(1, thenb) + jmp + lelse + c0_ins_from(1, eif) + lend
+      }
       let ebb = c0_expect_op(t, thenb[0] + 1, "{")
       if ebb[0] == "err" { return ebb }
       let elseb = c0_parse_block(t, ebb[0])
@@ -496,6 +627,9 @@ fn c0_ir_stoi(s) {
 
 fn bru_compile(source) {
   let toks = c0_tokenize(source)
+  # a source with only comments (or nothing) tokenizes to an empty
+  # list; indexing it would crash, so return empty IR instead
+  if len(toks) == 0 { return "" }
   if toks[0] == "__err__" { return toks[1] }
   let ins = []
   let q = 0

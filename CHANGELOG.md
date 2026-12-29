@@ -47,6 +47,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Native stage-two compiler self-hosting (queue 18, increment 3):
+  `bru_compile` of `compile0.bru`'s own source produces valid IR,
+  and that compiled compiler runs - executed by `irrun0.bru` - and
+  tokenizes a string correctly: a compiler written in bruh compiles
+  itself. Coverage added: `#` comments, list literals (`mklst n`),
+  postfix indexing (`index`), list concatenation, `and`/`or` lowered
+  to `jf`/`jmp` with unique labels, `else if` chains, and empty-source
+  guards. The fix that unlocked self-compile: every parser dispatch
+  now checks the token's type before comparing its value, so string
+  literals holding operator characters are operands, not operators.
+  `irrun0` now peeks on `jf` (matching the documented and/or
+  lowering) and contains condition residue at call boundaries via a
+  per-frame base stack length truncated on `ret`. `native/test_compile0.py`
+  grows to nine tests: 19-fixture oracle round-trip, golden IR pins,
+  empty/compile-error guards, plus self-compile and self-execution
+  tests; all pass, and every existing native and Python suite stays
+  green (32/32 differential, 13 + 19 + 5 native, 309 + 21 Python).
 - Native stage-two toolchain (queue 18, increment 2): `selfhost/compile0.bru` compiles a bruh subset to a textual stack-machine IR, and `selfhost/irrun0.bru` executes that IR with flat frame lists - no bruh-level recursion for compiled calls. Both run inside the bruh0 bootstrap on the native VM. New `native/test_compile0.py` pins the gold IR for `print(6 * 7)`, the fn IR layout with an `@__entry` entry label, a compile-error case, and a nine-fixture round-trip against the host oracle including `fib(12)` -> 144; five tests pass in about 0.3 s. Documented host meta-circular scaling: the host path takes minutes where the native VM takes fractions of a second (`fib(6)`: 81 s host vs instant native), measured evidence for the native-runtime objective. Known limitations stated: only `"false"` is falsy, fn-after-toplevel fall-through, host number semantics via `num`/`str`.
 - Native stage-two bootstrap (queue 18, increment 1): `bruh0.bru`,
   the bruh-written interpreter, now loads into the native VM through

@@ -1,4 +1,5 @@
-# irrun0.bru -- queue 18, increment 2: the IR interpreter, written in bruh.
+# irrun0.bru -- queue 18: the IR interpreter, written in bruh.
+# Increment 2 introduced it; increment 3 added mklst/index.
 #
 # This file is bruh source. It is loaded into bruh0 (the stage-two
 # bootstrap interpreter) exactly the way compile0.bru is, and it
@@ -14,6 +15,8 @@
 #   add sub mul div mod neg
 #   eq ne lt le gt ge   (results are the strings "true"/"false")
 #   len strf print pop
+#   mklst <n>       pop n values, push them as a list (stack order)
+#   index           pop the index, pop the list, push list[idx]
 #   store <name>    pop a value into the top frame (or globals)
 #   load <name>     push a variable from the top frame (or globals)
 #   call @name <argc>
@@ -30,9 +33,10 @@
 # compiled program's calls become call-frame entries, not bruh-level
 # calls, so fib(12) runs in constant bruh-stack depth.
 #
-# Call frames: three parallel flat lists. FR_RET[k] is the return
-# address, FR_FLEN[k] the variable count, and frame k's [name, value]
-# pairs live in FR_DATA at offset 2*(flen_0 + ... + flen_{k-1}).
+# Call frames: parallel flat lists. FR_RET[k] is the return
+# address, FR_FLEN[k] the variable count, FR_BASE[k] the stack
+# length at call time (ret truncates back to it), and frame k's
+# [name, value] pairs live in FR_DATA at offset 2*(flen_0 + ... + flen_{k-1}).
 #
 # Limitations, probed and explicit rather than hidden:
 #   - jf treats ONLY the string "false" as falsy. There is no truthy
@@ -46,6 +50,19 @@
 #     fallback: it prints "Error: ..." and returns "error".
 #   - Nested-list indexing (a[i][j]) is unsupported in bruh0, so this
 #     file never chains an index; every intermediate is let-bound.
+#     The "index" instruction is likewise single-level: compile0
+#     emits it per level, but a chain would hit the same bruh0 limit
+#     when the result is indexed again.
+#   - and/or (increment 3) lower to jf/jmp with jf's peek semantics:
+#     the result is the operand value itself ("a and b" yields b when
+#     a is "true", a when a is "false"); no truthy coercion of
+#     numbers or empty strings happens.
+#   - Because jf peeks, an if/while condition value stays on the
+#     stack after the statement completes (residue). The and/or
+#     lowering likewise leaves its operand value behind as the
+#     expression result. Residue is dropped at call/ret boundaries
+#     (FR_BASE records the stack length at call time), so a callee's
+#     residue never sits between a caller's adjacent operands.
 #   - Execution starts at the "lbl @__entry" label that compile0
 #     emits before the first top-level statement, so fn bodies
 #     (emitted first, in source order) are never entered by
@@ -202,6 +219,7 @@ fn ir_run(text) {
   let vars = []
   let FR_RET = []
   let FR_FLEN = []
+  let FR_BASE = []
   let FR_DATA = []
 
   while ip < len(lines) {
@@ -268,6 +286,30 @@ fn ir_run(text) {
       let a = st[n - 1]
       st = ir_front(st, n - 1)
       print(a)
+    } else if op == "mklst" {
+      # pop k values and push them as a list, in stack order
+      let k = num(ops[1])
+      let n = len(st)
+      if n < k { error("ir: stack underflow at mklst") }
+      let base = n - k
+      let l = []
+      let i = base
+      while i < n {
+        l = l + [st[i]]
+        i = i + 1
+      }
+      st = ir_front(st, base)
+      st = st + [l]
+    } else if op == "index" {
+      # pop the index, pop the list, push list[idx]; out-of-range is
+      # a runtime error, matching bruh0's own indexing behavior
+      let n = len(st)
+      if n < 2 { error("ir: stack underflow at index") }
+      let idx = st[n - 1]
+      let l = st[n - 2]
+      st = ir_front(st, n - 2)
+      if idx < 0  or  idx >= len(l) { error("ir: index out of range") }
+      st = st + [l[idx]]
     } else if op == "pop" {
       let n = len(st)
       if n < 1 { error("ir: stack underflow at pop") }
@@ -359,6 +401,7 @@ fn ir_run(text) {
       }
       FR_RET = FR_RET + [ip + 1]
       FR_FLEN = FR_FLEN + [argc]
+      FR_BASE = FR_BASE + [n - argc]
       FR_DATA = FR_DATA + pd
       st = ir_front(st, n - argc)
       ip = target
@@ -374,9 +417,16 @@ fn ir_run(text) {
       let last = len(FR_RET) - 1
       let retip = FR_RET[last]
       let flen = FR_FLEN[last]
+      let base = FR_BASE[last]
       FR_RET = ir_front(FR_RET, last)
       FR_FLEN = ir_front(FR_FLEN, last)
+      FR_BASE = ir_front(FR_BASE, last)
       FR_DATA = ir_front(FR_DATA, len(FR_DATA) - 2 * flen)
+      # truncate to the call's base stack length: this drops any
+      # condition residue the body left behind (jf peeks), so the
+      # return value sits directly on the caller's stack and the
+      # caller's adjacent operands are never split by callee residue
+      st = ir_front(st, base)
       st = st + [v]
       ip = retip
       stepped = false
@@ -386,10 +436,13 @@ fn ir_run(text) {
       ip = target
       stepped = false
     } else if op == "jf" {
+      # jf PEEKS: it reads the top of the stack without popping. The
+      # and/or lowering depends on this (an "and" whose left operand
+      # is false keeps that operand as the result), and an "or" pops
+      # explicitly on its false path.
       let n = len(st)
       if n < 1 { error("ir: stack underflow at jf") }
       let v = st[n - 1]
-      st = ir_front(st, n - 1)
       if v == "false" {
         let target = ir_lookup(LN, LL, ops[1])
         if target < 0 { error("ir: undefined label " + ops[1]) }

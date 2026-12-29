@@ -249,6 +249,82 @@ beyond the host's float precision are not yet guaranteed; and the
 fn-position fall-through above. The native core's tagged values and
 i128 integers are the permanent fix for the latter two.
 
+### Native stage two (queue 18, increment 3): the compiler compiles itself
+
+The third increment closes the loop that gives queue 18 its name:
+`bru_compile` of `compile0.bru`'s own source produces valid IR, and
+that compiled compiler then runs - executed by irrun0, also written in
+bruh - and tokenizes a string correctly. A compiler written in bruh
+now compiles itself.
+
+Compiler coverage added on top of increment 2:
+
+- `#` comments are skipped by the tokenizer.
+- `[` and `]` are operators; list literals compile to `mklst n`
+  (push n elements, build the list) and postfix indexing to `index`.
+  irrun0 gained the matching `mklst` and `index` dispatch branches.
+- `and`/`or` lower to `jf`/`jmp` with per-site unique labels:
+  `and` is `A / jf @La / B / jmp @Lx / lbl @La / lbl @Lx`, and `or`
+  is `A / jf @La / jmp @Lx / lbl @La / pop / B / lbl @Lx`. The result
+  is the operand value itself; there is no truthy coercion, so the
+  operands must be `"true"`/`"false"` strings in condition position -
+  a documented limitation, with the tagged values of the native core
+  as the permanent fix.
+- `else if` chains parse (the else branch takes a full statement, so
+  chains nest); a string token whose value happens to be an operator
+  character (`"-"`, `"]"`, ...) is an operand, not an operator -
+  every parser dispatch now checks the token's *type* before comparing
+  its *value*. This was the root cause that blocked self-compile:
+  comparisons against raw token values misfired on string literals,
+  and the type-checked dispatch is what unlocked the compiler's own
+  source.
+- Empty or comment-only sources compile to empty IR (previously an
+  index-out-of-range crash).
+
+The self-compile result is pinned by two tests in
+`native/test_compile0.py` (now nine tests): `test_self_compile`
+asserts the compiler's IR contains `lbl @c0_tokenize`,
+`lbl @bru_compile`, and internal `call @c0_` instructions, and
+`test_self_execution` runs the compiler's own compiled IR through
+irrun0 and checks it tokenizes `"abc"` - which yields the two-element
+flat `[type, value]` pair, so `len` is `2` (checked against the host
+interpreter before the expectation was written).
+
+Two stack-semantics findings from the new fixtures shaped irrun0:
+
+1. `jf` now PEEKS: it reads the top of the stack without popping. The
+   and/or lowering depends on this (an `and` with a false left
+   operand keeps that operand as the result), and the increment-2
+   header docs already described peek semantics - the interpreter was
+   the outlier. A consequence, stated plainly: `if`/`while`
+   conditions leave residue on the stack after the statement
+   completes.
+2. Residue is contained at call boundaries. With peek-jf, a callee's
+   condition residue would otherwise sit between a caller's adjacent
+   operands and corrupt expression evaluation (fib first failed
+   exactly this way). Each call frame now records `FR_BASE`, the
+   stack length at call time, and `ret` truncates the stack back to
+   that base before pushing the return value. One localized change in
+   the interpreter instead of pops scattered through the compiler.
+
+Test results, measured: nine of nine tests pass, including the
+golden-IR pins, the compile-error and empty-source guards, the
+round-trip of 19 fixtures against the Python host oracle (now
+covering comments, list literals/indexing/concat, and/or
+conditions, else-if, and string indexing), and both self-hosting
+tests. The full native suite stays green: run_differential 32/32,
+test_ir 13, test_agent 19, test_stage2 5, plus the Python suites
+(309 + 21). The whole compile0 suite - including the compiler
+compiling and executing itself - runs in about 40 seconds on the
+native VM through the bruh0 bootstrap.
+
+Updated limitations: and/or do not coerce operands to booleans (see
+above); nested list indexing still fails in bruh0, so compiled
+single-level indexing is the covered case; peek-jf residue is handled
+only at call boundaries, so at top level a condition's residue simply
+accumulates (harmless today, but the native core's tagged, typed
+condition values remove the class of problem entirely).
+
 ### What the failure tells the native design
 
 The root cause is untyped structural dispatch: values carry no type

@@ -15,8 +15,13 @@ Python appears here only as test tooling, never in the production
 chain. Usage:
 
     python native/run_differential.py [--exe PATH]
+    python native/run_differential.py [--exe PATH] --trace-report
+
+The optional report measures evidence size across three sampling
+intervals. It emits one JSON line per interval for use by agents.
 """
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -105,6 +110,42 @@ def snapshot_deterministic(exe, path, expected, each=1):
     return bool(blobs[0]) and blobs[0] == blobs[1]
 
 
+def trace_report(exe):
+    """Compare evidence costs on identical fixtures, including failing runs."""
+    baseline = [(path, native_run(exe, path, vm=True)) for path in FIXTURES]
+    with tempfile.TemporaryDirectory() as tmp:
+        trace = Path(tmp) / "cost.jsonl"
+        for each in (1, 3, 10):
+            samples = size = ticks = end_only = failed = 0
+            for path, expected in baseline:
+                flags = ["--snapshot-out", str(trace), "--snapshot-each", str(each)]
+                actual = native_run(exe, path, vm=True, flags=flags)
+                if actual != expected or actual[0] not in (0, 1):
+                    raise RuntimeError("recording changed execution for " + path)
+                lines = trace.read_bytes().splitlines()
+                end = json.loads(lines[-1])
+                count = len(lines) - 1
+                if (end["end"] != 2 or end["each"] != each
+                        or count != end["ticks"] // each
+                        or (end["error"] is None) != (actual[0] == 0)):
+                    raise RuntimeError("inconsistent end record for " + path)
+                replay = subprocess.run([exe, "verify", path, trace], capture_output=True,
+                                        encoding="utf-8", timeout=15)
+                matched = (replay.stdout.startswith("trace matched: ") if actual[0] == 0
+                           else replay.stderr.startswith("trace matched, execution failed: "))
+                if replay.returncode != actual[0] or not matched:
+                    raise RuntimeError("replay disagrees for " + path)
+                size += trace.stat().st_size
+                ticks += end["ticks"]
+                samples += count
+                end_only += count == 0
+                failed += actual[0] == 1
+            print(json.dumps(dict(each=each, runs=len(baseline), failed_runs=failed,
+                                  dispatches=ticks, samples=samples, end_only=end_only,
+                                  trace_bytes=size), sort_keys=True))
+    return 0
+
+
 def main():
     exe = default_exe()
     if "--exe" in sys.argv:
@@ -113,6 +154,9 @@ def main():
         print("FAIL: native engine not built at %s" % exe)
         print("      build it with: cargo build --release (in native/bruh)")
         return 1
+
+    if "--trace-report" in sys.argv:
+        return trace_report(exe)
 
     failures = 0
     for path in FIXTURES:

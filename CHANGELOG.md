@@ -47,6 +47,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Native `agent`/`goal`/`intent`/`capability` statements (queue 17,
+  increment 3): both native tiers register agents, intents and goals
+  and run agent bodies inline with full control-flow propagation.
+  `describe()` reports real agents, intents and (sorted) goals;
+  `audit()` carries real `capability_denied` entries. A `capability`
+  statement audits the denial first, then raises the host's exact
+  safety-gate error. The grant registry stays structurally empty
+  (AU-1), so the snapshot `grants` field and capability list remain
+  empty by design. Three new differential fixtures bring the harness
+  to 32.
 - Native `bruh verify` compares each IR-3 sample and the v2 end record
   against a fresh execution. Only a matching successful run exits zero.
   Legacy traces remain readable with `inspect`. Regenerate them with

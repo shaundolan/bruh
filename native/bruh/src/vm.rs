@@ -48,8 +48,9 @@ use std::mem;
 use std::rc::Rc;
 
 use crate::{
-    binary_op, call_builtin, is_builtin_name, read_index, stringify, truthy, unary_op,
-    write_path, Frame, FnDef, RuntimeError, Stmt, Value,
+    binary_op, call_builtin, capability_denied_msg, is_builtin_name, read_index, stringify,
+    truthy, unary_op, write_path, AgentState, BuiltinState, Frame, FnDef, RuntimeError, Stmt,
+    Value,
 };
 use crate::{Expr, Fallback};
 
@@ -94,6 +95,14 @@ enum Instr {
     ForStep(usize),
     TryBegin(usize),
     TryEnd,
+    // Queue-17 inc 3: agent-state statements. The native runtime keeps no
+    // capability grant registry (AU-1: a program cannot grant itself
+    // capabilities), so DeclareCapability always records the denial and
+    // then raises the same error the host does.
+    DeclareAgent(String),
+    DeclareGoal(usize),
+    DeclareIntent(String),
+    DeclareCapability(String, usize),
     // Reserved per the spec; never emitted (see header).
     Tick(usize),
     CheckCapability,
@@ -115,6 +124,7 @@ fn instr_line(i: &Instr) -> usize {
         | Instr::Binary(_, ln)
         | Instr::Unary(_, ln)
         | Instr::ForBegin(_, ln, ..)
+        | Instr::DeclareCapability(_, ln)
         | Instr::Tick(ln) => *ln,
         _ => 0,
     }
@@ -153,6 +163,10 @@ fn instr_name(i: &Instr) -> &'static str {
         Instr::ForStep(_) => "for-step",
         Instr::TryBegin(_) => "try-begin",
         Instr::TryEnd => "try-end",
+        Instr::DeclareAgent(_) => "declare-agent",
+        Instr::DeclareGoal(_) => "declare-goal",
+        Instr::DeclareIntent(_) => "declare-intent",
+        Instr::DeclareCapability(..) => "declare-capability",
         Instr::Tick(_) => "tick",
         Instr::CheckCapability => "check-capability",
     }
@@ -424,6 +438,39 @@ impl Compiler {
                 self.compile_expr(expr);
                 self.emit(Instr::Pop);
             }
+            Stmt::Agent(name, body, _ln) => {
+                // Host exec_agent opens no new scope: register the name,
+                // then run the body inline so declarations, assignments
+                // and control-flow results (return/break/continue) all
+                // behave exactly as on the host.
+                self.emit(Instr::DeclareAgent(name.clone()));
+                self.compile_stmt_list(body);
+            }
+            Stmt::Goal(name, body, ln) => {
+                // Same template-slot pattern as Stmt::Fn, but goals are
+                // stored in the goal registry only: zero parameters, never
+                // callable, never in declared_fns (host stores them in a
+                // non-callable dict slot, replace-by-name).
+                let idx = self.fn_table.len();
+                self.fn_table.push(FnTemplate {
+                    name: name.clone(),
+                    params: Vec::new(),
+                    line: *ln,
+                    code: Rc::new(FnCode { instructions: Vec::new() }),
+                });
+                let saved_out = mem::replace(&mut self.out, Vec::new());
+                self.compile_stmt_list(body);
+                let body_code = Rc::new(FnCode { instructions: mem::replace(&mut self.out, saved_out) });
+                self.fn_table[idx].code = body_code;
+                self.emit(Instr::DeclareGoal(idx));
+            }
+            Stmt::Intent(text, _ln) => {
+                self.emit(Instr::DeclareIntent(text.clone()));
+            }
+            Stmt::Capability(name, ln) => {
+                // AU-1: the denial is audited first, then raised.
+                self.emit(Instr::DeclareCapability(name.clone(), *ln));
+            }
         }
     }
 
@@ -580,6 +627,10 @@ pub struct Vm {
     snap_each: u64,
     snap_seq: u64,
     prints: Vec<String>,
+    // Queue-17 inc 3: agent/goal/intent registry plus the capability
+    // denial audit log shared with the AST engine (no grant registry:
+    // AU-1 keeps capability state structurally empty).
+    agent_state: AgentState,
     // Infrastructure errors must survive any language-level fallback.
     trace_error: Option<String>,
 }
@@ -600,6 +651,7 @@ impl Vm {
             snap_each: 0,
             snap_seq: 0,
             prints: Vec::new(),
+            agent_state: AgentState::default(),
             trace_error: None,
         }
     }
@@ -892,8 +944,9 @@ impl Vm {
             }
             s.push_str(&tc.handler_pc.to_string());
         }
-        // Capability grant state: reserved per the spec, empty until
-        // capability statements land (queue 17).
+        // Capability grant state stays empty by design (AU-1): the native
+        // runtime keeps no grant registry, so a program can never grant
+        // itself a capability. Denials are recorded in the audit log.
         s.push_str("],\"grants\":[]");
         s.push('}');
         s
@@ -1054,10 +1107,21 @@ impl Vm {
                     // run_function, so map/filter/reduce work over closures
                     // in both tiers.
                     let declared = self.declared_fns.clone();
+                    let agents = self.agent_state.agents.clone();
+                    let intents = self.agent_state.intents.clone();
+                    let goals = self.agent_state.goal_names();
+                    let audit_log = self.agent_state.audit_log.clone();
+                    let state = BuiltinState {
+                        declared: &declared,
+                        agents: &agents,
+                        intents: &intents,
+                        goals: &goals,
+                        audit_log: &audit_log,
+                    };
                     let mut invoke = |f: &Rc<FnDef>, a: Vec<Value>| -> Result<Value, RuntimeError> {
                         self.run_function(f, a)
                     };
-                    call_builtin(&name, vals, ln, &declared, &mut invoke)?
+                    call_builtin(&name, vals, ln, &state, &mut invoke)?
                 } else {
                     match self.lookup_fn(&name) {
                         Some(f) => self.run_function(&f, vals)?,
@@ -1225,6 +1289,34 @@ impl Vm {
             }
             Instr::TryEnd => {
                 self.try_stack.pop();
+            }
+            Instr::DeclareAgent(name) => {
+                self.agent_state.register_agent(&name);
+            }
+            Instr::DeclareGoal(idx) => {
+                let t = self.fn_table[idx].clone();
+                // Mirrors the AST engine's Goal arm: a parameterless
+                // closure held in the goal registry, captured at
+                // declaration time, pushed nowhere and callable nowhere.
+                let f = Rc::new(FnDef {
+                    name: format!("goal:{}", t.name),
+                    params: Vec::new(),
+                    body: Vec::new(),
+                    captured: self.frames.clone(),
+                    line: t.line,
+                    vcode: Some(t.code.clone()),
+                });
+                self.agent_state.register_goal(t.name.clone(), f);
+            }
+            Instr::DeclareIntent(text) => {
+                self.agent_state.register_intent(&text);
+            }
+            Instr::DeclareCapability(name, ln) => {
+                // Audit before raising, exactly like the host reference
+                // monitor: the denial is evidence even when a fallback
+                // catches it. AU-1: there is no registry to grant from.
+                self.agent_state.audit_entry("capability_denied", &name, ln);
+                return Err(RuntimeError::new(capability_denied_msg(&name), ln));
             }
             // Reserved per the spec, never emitted (see header).
             Instr::Tick(ln) => {

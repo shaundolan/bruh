@@ -476,17 +476,23 @@ in dependency order.
   requires successful execution. Older sample-only traces remain
   inspectable. See [the CLI contract](native-spec.md#33-snapshots-clause-ir-3).
 
-- [ ] Parse `agent`/`goal`/`intent`/`capability` statements natively
+- [x] Parse `agent`/`goal`/`intent`/`capability` statements natively
   so the snapshot `grants` field, `describe()` capability list and
-  `audit()` carry real state instead of staying empty.
+  `audit()` carry real state instead of staying empty. `describe()`
+  now reports real agents, intents and goals; `audit()` carries real
+  `capability_denied` entries. The `grants` field and capability list
+  stay empty by design (AU-1: the native runtime keeps no grant
+  registry, so a program can never grant itself a capability), and the
+  host-only `capability_granted`/`capability_call`/`goal_run` events
+  are not emitted natively.
 - [ ] Native `bruh agent` loop with AU-1 capability enforcement.
 
 **Exit**: `bruh run/inspect/replay/agent` all work on the native
 core with no Python in the chain, capability enforcement is
 VM-side, and execution evidence round-trips through replay.
 
-Increments 1 and 2 support inspection and comparison of
-recorded observations. The differential harness covers 29 fixtures.
+Increments 1-3 support inspection, comparison and native agent-state
+tracking. The differential harness covers 32 fixtures.
 Run `python native/test_ir.py` for control flow, budgets and evidence
 regressions.
 

@@ -67,6 +67,11 @@ FIXTURES = [
     # probe-first (json.dumps shape, dedup, dead-branch exclusion, arity).
     os.path.join(ROOT, "native", "fixtures", "describe_semantics.bru"),
     os.path.join(ROOT, "native", "fixtures", "error_describe_arity.bru"),
+    # Queue-17 increment 3: agent/goal/intent registration state and the
+    # AU-1 capability safety gate, host-pinned before landing.
+    os.path.join(ROOT, "native", "fixtures", "agent_state.bru"),
+    os.path.join(ROOT, "native", "fixtures", "capability_denied.bru"),
+    os.path.join(ROOT, "native", "fixtures", "capability_audit.bru"),
 ]
 
 

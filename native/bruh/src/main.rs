@@ -594,6 +594,13 @@ enum Stmt {
     Break(usize),
     Continue(usize),
     Try(Vec<Stmt>, Fallback),
+    // Queue 17 inc 3: native parsing of the host's agent-state statements
+    // (interpreter.py exec_agent/exec_goal/exec_intent/exec_capability,
+    // 370-400). Capability is always denied natively (AU-1).
+    Agent(String, Vec<Stmt>, usize),
+    Goal(String, Vec<Stmt>, usize),
+    Intent(String, usize),
+    Capability(String, usize),
     Expr(Expr),
 }
 
@@ -666,6 +673,21 @@ impl Parser {
             Tok::Name(n) => Ok(n),
             other => Err(format!(
                 "line {}: expected name after {}, got {:?}",
+                self.line(),
+                after,
+                other
+            )),
+        }
+    }
+
+    // String literal after a keyword (goal/intent names are strings,
+    // host parser.py 141-155). Parse-error wording follows the native
+    // style; only runtime behavior is held to byte parity.
+    fn expect_string(&mut self, after: &str) -> Result<String, PErr> {
+        match self.advance() {
+            Tok::Str(s) => Ok(s),
+            other => Err(format!(
+                "line {}: expected string after {}, got {:?}",
                 self.line(),
                 after,
                 other
@@ -747,6 +769,32 @@ impl Parser {
             self.expect_op(")")?;
             let body = self.parse_block()?;
             return Ok(Stmt::Fn(name, params, body, ln));
+        }
+        if self.at_kw("agent") {
+            let ln = self.line();
+            self.advance();
+            let name = self.expect_name("agent")?;
+            let body = self.parse_block()?;
+            return Ok(Stmt::Agent(name, body, ln));
+        }
+        if self.at_kw("goal") {
+            let ln = self.line();
+            self.advance();
+            let name = self.expect_string("goal")?;
+            let body = self.parse_block()?;
+            return Ok(Stmt::Goal(name, body, ln));
+        }
+        if self.at_kw("intent") {
+            let ln = self.line();
+            self.advance();
+            let text = self.expect_string("intent")?;
+            return Ok(Stmt::Intent(text, ln));
+        }
+        if self.at_kw("capability") {
+            let ln = self.line();
+            self.advance();
+            let name = self.expect_name("capability")?;
+            return Ok(Stmt::Capability(name, ln));
         }
         if self.at_kw("if") {
             return self.parse_if();
@@ -1139,6 +1187,85 @@ impl std::fmt::Display for RuntimeError {
     }
 }
 
+// Queue 17 inc 3: host agent state (interpreter.py 97-115, 370-400),
+// shared by the AST engine and the VM. There is deliberately no
+// granted-capabilities list: the native capability registry is always
+// empty (AU-1 - the VM cannot grant itself capabilities and no
+// host-supplied registry exists natively), so every capability
+// statement denies, exactly like the host's default registry.
+#[derive(Default)]
+struct AgentState {
+    agents: Vec<String>,
+    intents: Vec<String>,
+    // Goals registered by name, replace-by-name like the host's goals
+    // dict (interpreter.py 378-382). Stored but not runnable natively:
+    // run_goal is a host-only entry point (repl.py/runner.py).
+    goals: Vec<(String, Rc<FnDef>)>,
+    audit_log: Vec<Value>,
+}
+
+impl AgentState {
+    fn register_agent(&mut self, name: &str) {
+        if !self.agents.iter().any(|n| n == name) {
+            self.agents.push(name.to_string());
+        }
+    }
+
+    fn register_intent(&mut self, text: &str) {
+        if !self.intents.iter().any(|t| t == text) {
+            self.intents.push(text.to_string());
+        }
+    }
+
+    fn register_goal(&mut self, name: String, f: Rc<FnDef>) {
+        // Replace-by-name keeps the original insertion slot, like a
+        // Python dict assignment to an existing key.
+        match self.goals.iter().position(|(n, _)| *n == name) {
+            Some(i) => self.goals[i].1 = f,
+            None => self.goals.push((name, f)),
+        }
+    }
+
+    fn goal_names(&self) -> Vec<String> {
+        // describe() reports goals sorted (interpreter.py describe).
+        let mut names: Vec<String> = self.goals.iter().map(|(n, _)| n.clone()).collect();
+        names.sort();
+        names
+    }
+
+    fn audit_entry(&mut self, event: &str, name: &str, line: usize) {
+        // Host _audit dict key order (interpreter.py 135-143): event,
+        // name, line. Insertion order is preserved for stringify().
+        self.audit_log.push(Value::Map(vec![
+            ("event".to_string(), Value::Str(event.to_string())),
+            ("name".to_string(), Value::Str(name.to_string())),
+            ("line".to_string(), Value::Int(line as i64)),
+        ]));
+    }
+}
+
+// Python str repr for the capability-denial message. Names come from
+// NAME tokens (identifiers), so the common case is always single
+// quotes; the fallbacks cover strings containing quotes.
+fn py_repr(s: &str) -> String {
+    if !s.contains('\'') {
+        format!("'{}'", s)
+    } else if !s.contains('"') {
+        format!("\"{}\"", s)
+    } else {
+        format!("'{}'", s.replace('\'', "\\'"))
+    }
+}
+
+// The AU-1 denial message, byte-identical between the AST engine and
+// the VM (host interpreter.py exec_capability).
+fn capability_denied_msg(name: &str) -> String {
+    format!(
+        "capability {} is not available; the program cannot grant itself capabilities (this is the safety gate)",
+        py_repr(name)
+    )
+}
+
 struct Engine {
     frames: Vec<Frame>,
     loop_depth: usize,
@@ -1147,6 +1274,8 @@ struct Engine {
     // 367-368) - user function names in EXECUTION order, deduped by name.
     // Feeds the describe() builtin.
     declared_fns: Vec<String>,
+    // Queue 17 inc 3: agent/goal/intent state and the audit log.
+    agent_state: AgentState,
 }
 
 impl Engine {
@@ -1156,6 +1285,7 @@ impl Engine {
             loop_depth: 0,
             call_depth: 0,
             declared_fns: Vec::new(),
+            agent_state: AgentState::default(),
         }
     }
 
@@ -1317,6 +1447,45 @@ impl Engine {
                     self.declared_fns.push(name.clone());
                 }
                 Ok(Ctrl::Normal)
+            }
+            // Queue 17 inc 3 (host mirror: interpreter.py 370-400). The
+            // agent body runs in the caller's environment - exec_agent has
+            // no scope of its own, so `let` inside an agent leaks (host-
+            // probe-pinned). The body's control result is returned
+            // unchanged: a `return` inside an agent returns from the
+            // enclosing function and a `break` ends the enclosing loop,
+            // matching the host's direct exec_stmt loop.
+            Stmt::Agent(name, body, _ln) => {
+                self.agent_state.register_agent(name);
+                self.run_program(body)
+            }
+            // Goals are stored for describe() but never made callable: the
+            // host keeps them in self.goals only (interpreter.py 378-382)
+            // and run_goal is a host-only entry point. Re-declaring a goal
+            // replaces it by name while keeping its insertion slot.
+            Stmt::Goal(name, body, ln) => {
+                let f = Rc::new(FnDef {
+                    name: format!("goal:{}", name),
+                    params: Vec::new(),
+                    body: body.clone(),
+                    captured: self.frames.clone(),
+                    line: *ln,
+                    vcode: None,
+                });
+                self.agent_state.register_goal(name.clone(), f);
+                Ok(Ctrl::Normal)
+            }
+            Stmt::Intent(text, _ln) => {
+                self.agent_state.register_intent(text);
+                Ok(Ctrl::Normal)
+            }
+            // AU-1: the native capability registry is always empty, so a
+            // capability statement is always denied. The audit entry is
+            // pushed BEFORE the error, matching exec_capability ordering.
+            Stmt::Capability(name, ln) => {
+                self.agent_state
+                    .audit_entry("capability_denied", name, *ln);
+                Err(RuntimeError::new(capability_denied_msg(name), *ln))
             }
             Stmt::Return(expr, ln) => {
                 if self.call_depth == 0 {
@@ -1511,7 +1680,18 @@ impl Engine {
         }
         if is_builtin_name(name) {
             let declared = self.declared_fns.clone();
-            return call_builtin(name, vals, line, &declared, &mut |f, a| self.call_function(f, a));
+            let agents = self.agent_state.agents.clone();
+            let intents = self.agent_state.intents.clone();
+            let goals = self.agent_state.goal_names();
+            let audit_log = self.agent_state.audit_log.clone();
+            let state = BuiltinState {
+                declared: &declared,
+                agents: &agents,
+                intents: &intents,
+                goals: &goals,
+                audit_log: &audit_log,
+            };
+            return call_builtin(name, vals, line, &state, &mut |f, a| self.call_function(f, a));
         }
         // Builtins take precedence, then user functions; a
         // non-function binding under the same name is skipped
@@ -1655,14 +1835,17 @@ const HOST_BUILTINS: &[&str] = &[
 // Python json.dumps(obj, indent=2) shape for the describe() payload:
 // fixed key order from interpreter.py 280-290, empty lists collapse to
 // "[]", non-empty lists render one item per line at two 2-space indents,
-// and there is no trailing newline (print() supplies it). agents/intents/
-// goals/capabilities are always empty natively: those statements are not
-// ported yet, so a program using them cannot reach describe().
-fn describe_json(declared: &[String]) -> String {
-    let mut s = String::from(
-        "{\n  \"language\": \"bruh\",\n  \"version\": \"0.3\",\n  \"agents\": [],\n  \"intents\": [],\n  \"goals\": [],\n  \"capabilities\": [],\n",
-    );
-    push_json_string_list(&mut s, "functions", declared, true);
+// and there is no trailing newline (print() supplies it). Queue 17 inc 3:
+// agents/intents/goals carry the engine's real registration state; the
+// capabilities list is always empty (AU-1 - the native capability
+// registry is structurally empty and no statement can populate it).
+fn describe_json(state: &BuiltinState) -> String {
+    let mut s = String::from("{\n  \"language\": \"bruh\",\n  \"version\": \"0.3\",\n");
+    push_json_string_list(&mut s, "agents", state.agents, true);
+    push_json_string_list(&mut s, "intents", state.intents, true);
+    push_json_string_list(&mut s, "goals", state.goals, true);
+    push_json_string_list(&mut s, "capabilities", &[], true);
+    push_json_string_list(&mut s, "functions", state.declared, true);
     let builtins: Vec<String> = HOST_BUILTINS.iter().map(|b| b.to_string()).collect();
     push_json_string_list(&mut s, "builtins", &builtins, false);
     s.push('}');
@@ -1725,16 +1908,27 @@ fn print_text(vals: &[Value], line: usize) -> Result<String, RuntimeError> {
     Ok(stringify(&vals[0]))
 }
 
+// The registration state describe() and audit() read from, gathered by
+// whichever engine is executing. Both tiers fill it from their own
+// AgentState: declared = user-function registry (execution order,
+// deduped), agents/intents in registration order, goals sorted by name
+// (host describe() sorts them), audit_log as appended.
+struct BuiltinState<'a> {
+    declared: &'a [String],
+    agents: &'a [String],
+    intents: &'a [String],
+    goals: &'a [String],
+    audit_log: &'a [Value],
+}
+
 // The single builtin implementation. `invoke` runs a user function with
 // the given arguments; it is the only way map/filter/reduce touch
 // closures, so builtin behavior is identical in the AST engine and the VM.
-// `declared` is the engine's user-function registry (execution order,
-// deduped) and feeds describe(); the VM passes its own registry in.
 fn call_builtin(
     name: &str,
     vals: Vec<Value>,
     line: usize,
-    declared: &[String],
+    state: &BuiltinState,
     invoke: &mut dyn FnMut(&Rc<FnDef>, Vec<Value>) -> Result<Value, RuntimeError>,
 ) -> Result<Value, RuntimeError> {
     match name {
@@ -1805,9 +1999,9 @@ fn call_builtin(
         }
         // Queue-16 parity builtins. describe() renders the host's exact
         // json.dumps(obj, indent=2) shape (interpreter.py 183-185, 280-290);
-        // audit() returns the audit log, which is empty until capability and
-        // goal statements land natively (queue 17) - the host's log is also
-        // empty for every program the native tiers can parse (probe-pinned).
+        // audit() returns the engine's audit log - queue 17 inc 3 entries
+        // carry real capability_denied records; capability_granted,
+        // capability_call and goal_run events remain host-only.
         "describe" | "audit" => {
             if !vals.is_empty() {
                 return Err(RuntimeError::new(
@@ -1816,9 +2010,9 @@ fn call_builtin(
                 ));
             }
             if name == "describe" {
-                Ok(Value::Str(describe_json(declared)))
+                Ok(Value::Str(describe_json(state)))
             } else {
-                Ok(Value::List(Vec::new()))
+                Ok(Value::List(state.audit_log.to_vec()))
             }
         }
         "map" | "filter" | "reduce" => {

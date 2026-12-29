@@ -186,7 +186,12 @@ Minimal for queue 15: `load-const`, `load-name`, `store-name`,
 instructions - no runtime shape probing), `index-set`, `call`,
 `return`, `jump`, `jump-if-falsy`, `try-begin`/`try-end` (handler
 table, matching `try`/`fallback` semantics), `check-capability`,
-`tick` (budget counter). The exact encoding is queue 15's choice;
+`tick` (budget counter). Queue 17 extends the inventory with the
+agent-state statements `declare-agent`, `declare-goal`,
+`declare-intent` and `declare-capability`; the last one always
+audits a `capability_denied` record and then raises the AU-1
+safety-gate error, because the native runtime keeps no grant
+registry (AU-1 below). The exact encoding is queue 15's choice;
 the instruction *inventory* is this spec's contract because it is
 what the conformance fixtures exercise.
 
@@ -249,6 +254,14 @@ for the remaining conformance gates.
 - **AU-1c**: `host-opaque` values (VR-1) cannot be forged,
   introspected, or serialized; they can only be obtained by calling
   a granted capability.
+
+Queue 17 increment 3 implements the program side of AU-1 natively:
+`capability <name>` in either native tier appends a
+`capability_denied` audit entry and then fails with the host's exact
+message. There is no native grant registry at all - the registry is
+AU-1b's embedder-owned structure and only the future `bruh agent`
+loop (increment 4) will own one, host-supplied and never
+program-modifiable.
 
 ### 4.2 Audit and evidence (clause AU-2)
 

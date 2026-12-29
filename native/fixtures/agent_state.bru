@@ -1,0 +1,16 @@
+agent Alpha {
+  let leaked = 1
+}
+agent Alpha {
+  print("dup")
+}
+goal "greet" {
+  print("inside goal")
+}
+goal "greet" {
+  print("replaced goal")
+}
+intent "ship bruh"
+intent "ship bruh"
+print(describe())
+print(leaked)
